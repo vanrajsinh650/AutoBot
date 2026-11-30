@@ -773,12 +773,37 @@ async def save_config_handler(request: web.Request) -> web.Response:
 
     try:
         new_cfg = await request.json()
+        if not isinstance(new_cfg, dict):
+            return web.json_response({"error": "Invalid JSON object"}, status=400)
         cfg_path = _resolve_path("config.yaml")
 
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(new_cfg, f, default_flow_style=False, sort_keys=False)
+        existing_cfg: Dict[str, Any] = {}
+        if cfg_path.exists():
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                existing_cfg = yaml.safe_load(f) or {}
 
-        from src.utils.config import get_config
+        def _deep_merge(base: Dict[str, Any], upd: Dict[str, Any]) -> Dict[str, Any]:
+            merged = dict(base)
+            for k, v in upd.items():
+                if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                    merged[k] = _deep_merge(merged[k], v)
+                else:
+                    merged[k] = v
+            return merged
+
+        merged_cfg = _deep_merge(existing_cfg, new_cfg)
+        answers = merged_cfg.get("apply", {}).get("answers")
+        if isinstance(answers, dict):
+            for s_key in ("years_of_experience", "expected_salary", "notice_period", "willing_to_relocate", "work_authorization", "sponsorship_required", "cover_letter"):
+                if s_key in answers and answers[s_key] is not None:
+                    answers[s_key] = str(answers[s_key])
+
+        from src.utils.config import AppConfig, get_config
+        AppConfig(**merged_cfg)
+
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(merged_cfg, f, default_flow_style=False, sort_keys=False)
+
         get_config.cache_clear()
 
         logger.info("[web]✓ Updated config.yaml via web dashboard[/web]")
@@ -1817,7 +1842,7 @@ async def evaluate_job_handler(request: web.Request) -> web.Response:
             )
 
         evaluator = JobFitEvaluator()
-        result = evaluator.evaluate_job(user_id=user_id, job=job)
+        result = await asyncio.to_thread(evaluator.evaluate_job, user_id=user_id, job=job)
         return web.json_response(result)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500)
@@ -1854,7 +1879,7 @@ async def prepare_application_handler(request: web.Request) -> web.Response:
             )
 
         prep = ApplicationPreparationService()
-        pack = prep.prepare_application_pack(user_id=user_id, job=job)
+        pack = await asyncio.to_thread(prep.prepare_application_pack, user_id=user_id, job=job)
         if isinstance(pack, dict) and "id" in pack and "pack_id" not in pack:
             pack["pack_id"] = pack["id"]
         return web.json_response(pack)

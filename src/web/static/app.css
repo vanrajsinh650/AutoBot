@@ -333,6 +333,7 @@ body::before {
 /* ── Main Content & Top Header ────────────────────────────────── */
 .main-content {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -341,7 +342,7 @@ body::before {
 
 .top-bar {
   height: 60px;
-  padding: 0 20px;
+  padding: 0 16px;
   background-color: rgba(15, 16, 20, 0.94);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -349,26 +350,31 @@ body::before {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   flex-shrink: 0;
   z-index: 20;
+  min-width: 0;
 }
 
 .top-bar-left {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .topbar-view-heading {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .page-title {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--text-main);
   letter-spacing: -0.02em;
@@ -376,10 +382,19 @@ body::before {
   align-items: center;
   gap: 8px;
   margin: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.page-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .title-icon {
   color: #ffffff;
+  flex-shrink: 0;
 }
 
 .browser-health-badge {
@@ -388,11 +403,13 @@ body::before {
   gap: 6px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  padding: 4px 10px;
+  padding: 4px 9px;
   border-radius: var(--radius-md);
-  font-size: 11.5px;
+  font-size: 11px;
   font-family: var(--font-mono);
   color: var(--text-secondary);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .browser-pulse-dot {
@@ -425,17 +442,19 @@ body::before {
 .action-bar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .topbar-controls-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   background: rgba(20, 21, 25, 0.75);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 4px 10px;
+  padding: 4px 8px;
+  white-space: nowrap;
 }
 
 .btn-topbar-audio {
@@ -473,16 +492,18 @@ body::before {
 .ui-mode-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
   border-radius: 9999px;
   padding: 3px 9px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.3px;
   user-select: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mode-pulse-dot {
@@ -1198,6 +1219,8 @@ input:checked + .slider-toggle:before {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   background: rgba(20, 21, 26, 0.65);
   flex-shrink: 0;
 }
@@ -1225,6 +1248,18 @@ input:checked + .slider-toggle:before {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+.log-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px;
+  flex-shrink: 0;
 }
 
 /* ── Featured Portals List ────────────────────────────────────── */

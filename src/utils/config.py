@@ -12,7 +12,7 @@ from typing import List, Optional
 
 import yaml
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Load .env into os.environ immediately on import
@@ -46,6 +46,22 @@ class AnswersConfig(BaseModel):
     work_authorization: str = "Yes"
     sponsorship_required: str = "No"
     cover_letter: str = ""
+
+    @field_validator(
+        "years_of_experience",
+        "expected_salary",
+        "notice_period",
+        "willing_to_relocate",
+        "work_authorization",
+        "sponsorship_required",
+        "cover_letter",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_to_str(cls, v):
+        if v is None:
+            return ""
+        return str(v)
 
 
 class ApplyConfig(BaseModel):

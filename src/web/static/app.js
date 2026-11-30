@@ -862,8 +862,8 @@
             <a href="${job.url && !job.url.includes('linkedin.com') && !job.url.includes('lnkd.in') ? escapeHtml(job.url) : `/api/jobs/${encodeURIComponent(job.job_id || job.id)}/open-form`}" target="_blank" rel="noopener noreferrer" style="color: #fff; text-decoration: none;" title="Open direct application form">
               ${escapeHtml(job.job_title || "Untitled Role")}
             </a>
-            ${job.linkedin_url || (job.job_id && /^\d+$/.test(String(job.job_id))) ? `
-            <a href="${escapeHtml(job.linkedin_url || `https://www.linkedin.com/jobs/view/${job.job_id}/`)}" target="_blank" rel="noopener noreferrer" style="color: #70B5F9; font-size: 10.5px; text-decoration: none; padding: 1px 5px; border: 1px solid rgba(10,102,194,0.4); border-radius: 4px; display: inline-flex; align-items: center; gap: 2px;" title="View original job post on LinkedIn">
+            ${job.linkedin_url && String(job.linkedin_url).includes('linkedin.com') && !/^(?:greenhouse|ashby|lever):/i.test(String(job.job_id || '')) ? `
+            <a href="${escapeHtml(job.linkedin_url)}" target="_blank" rel="noopener noreferrer" style="color: #70B5F9; font-size: 10.5px; text-decoration: none; padding: 1px 5px; border: 1px solid rgba(10,102,194,0.4); border-radius: 4px; display: inline-flex; align-items: center; gap: 2px;" title="View original job post on LinkedIn">
               <span>LI ↗</span>
             </a>` : ''}
           </div>
@@ -927,6 +927,11 @@
 
       els.profileResumePath.textContent = data.path || "data/resume/resume.pdf";
       els.profileTotalChunks.textContent = data.total_chunks || 0;
+      const heroChunks = document.getElementById("hero-resume-chunks");
+      if (heroChunks) {
+        const fname = (data.path || "resume.pdf").split("/").pop();
+        heroChunks.textContent = `${fname} (${data.total_chunks || 0} chunks)`;
+      }
 
       if (data.found) {
         els.profileStatusBadge.textContent = "VERIFIED INGESTION";
@@ -953,6 +958,17 @@
           if (candLoc) candLoc.value = prof.location || "";
           const candHeadline = document.getElementById("cand-headline");
           if (candHeadline) candHeadline.value = prof.headline || "";
+          const heroName = document.getElementById("hero-candidate-name");
+          if (heroName && prof.full_name) heroName.textContent = prof.full_name.toUpperCase();
+          const heroLoc = document.getElementById("hero-candidate-location");
+          if (heroLoc) {
+            const locLabel = (prof.location || prof.country || "Gujarat, India").trim();
+            heroLoc.textContent = `${locLabel} · Remote`;
+          }
+          const heroRole = document.getElementById("hero-candidate-role");
+          if (heroRole && prof.headline) {
+            heroRole.textContent = prof.headline.split(" - ")[0].trim();
+          }
           const candTech = document.getElementById("cand-tech-skills");
           if (candTech) candTech.value = (prof.technical_skills || []).join(", ");
           const candAch = document.getElementById("cand-achievements");
@@ -1153,11 +1169,12 @@
     els.cfgScoreDisplay.textContent = Number(minScore).toFixed(2);
 
     const answers = cfg.apply?.answers || cfg.screening || {};
-    els.cfgExpSalary.value = answers.expected_salary || "15 LPA";
-    els.cfgYearsExp.value = answers.years_of_experience || 4;
+    els.cfgExpSalary.value = answers.expected_salary ?? "2 LPA";
+    els.cfgYearsExp.value = String(answers.years_of_experience ?? "1");
     els.cfgWorkAuth.value = answers.work_authorization || answers.legally_authorized || "Yes";
-    els.cfgSponsorship.value = String(answers.sponsorship_required || answers.require_sponsorship || false);
-    els.cfgNotice.value = answers.notice_period || "30 days";
+    const rawSpon = String(answers.sponsorship_required ?? answers.require_sponsorship ?? "false").trim().toLowerCase();
+    els.cfgSponsorship.value = (rawSpon === "true" || rawSpon === "yes") ? "true" : "false";
+    els.cfgNotice.value = answers.notice_period || "0 days";
     if (els.cfgCookiePolicy) {
       els.cfgCookiePolicy.value = cfg.browser?.cookie_policy || "hide_banner";
     }
@@ -1167,7 +1184,13 @@
   }
 
   async function saveConfig() {
-    if (!state.config) state.config = {};
+    if (!state.config) {
+      try {
+        const curRes = await authedFetch("/api/config");
+        if (curRes.ok) state.config = await curRes.json();
+      } catch (_) {}
+      if (!state.config) state.config = {};
+    }
     sfx.click();
 
     if (els.cfgCookiePolicy) {
@@ -1197,7 +1220,7 @@
       answers: {
         ...((state.config.apply && state.config.apply.answers) || {}),
         expected_salary: els.cfgExpSalary.value.trim(),
-        years_of_experience: parseInt(els.cfgYearsExp.value, 10) || 4,
+        years_of_experience: String(els.cfgYearsExp.value || "1").trim() || "1",
         work_authorization: els.cfgWorkAuth.value.trim(),
         sponsorship_required: els.cfgSponsorship.value === "true" ? "Yes" : "No",
         notice_period: els.cfgNotice.value.trim(),
@@ -1468,14 +1491,14 @@
         if (portalsState.viewMode === "grouped") {
           btnGrouped.classList.add("active");
           btnGrouped.style.background = "var(--primary)";
-          btnGrouped.style.color = "#FFFFFF";
+          btnGrouped.style.color = "#09090b";
           btnGrid.classList.remove("active");
           btnGrid.style.background = "transparent";
           btnGrid.style.color = "var(--text-muted)";
         } else {
           btnGrid.classList.add("active");
           btnGrid.style.background = "var(--primary)";
-          btnGrid.style.color = "#FFFFFF";
+          btnGrid.style.color = "#09090b";
           btnGrouped.classList.remove("active");
           btnGrouped.style.background = "transparent";
           btnGrouped.style.color = "var(--text-muted)";

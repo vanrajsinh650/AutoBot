@@ -233,9 +233,9 @@
             <div class="candidate-avatar">VS</div>
             <div class="candidate-bio">
               <div class="candidate-name-row">
-                <span class="candidate-name">VANRAJ SOLANKI</span>
-                <span class="candidate-role-pill">AI & Backend Engineer</span>
-                <span class="candidate-target-badge">Ahmedabad · Remote</span>
+                <span id="hero-candidate-name" class="candidate-name">VANRAJ SOLANKI</span>
+                <span id="hero-candidate-role" class="candidate-role-pill">AI Executive Intern</span>
+                <span id="hero-candidate-location" class="candidate-target-badge">Gujarat, India · Remote</span>
               </div>
               <div class="candidate-skills-row">
                 <span class="skill-tag">Python</span>
@@ -251,7 +251,7 @@
           <div class="candidate-meta-block">
             <div class="meta-item">
               <span class="meta-label">Vector Memory</span>
-              <span class="meta-val meta-emerald">resume.pdf (7 chunks)</span>
+              <span id="hero-resume-chunks" class="meta-val meta-emerald">resume.pdf (6 chunks)</span>
             </div>
             <div class="meta-item">
               <span class="meta-label">Fit Cutoff</span>
@@ -515,9 +515,9 @@
       <!-- ════════════ VIEW 2: APPLICATIONS TRACKER ════════════════ -->
       <section id="view-applications" class="view-container">
         <div class="table-controls">
-          <div style="display: flex; gap: 14px; align-items: center;">
-            <input type="text" id="table-search" class="search-input" placeholder="Search by role, company, or tech stack...">
-            <select id="status-filter" class="filter-select">
+          <div style="display: flex; gap: 14px; align-items: center; flex: 1; flex-wrap: wrap;">
+            <input type="text" id="table-search" class="search-input" style="max-width: 340px; min-width: 240px;" placeholder="Search by role, company, or tech stack...">
+            <select id="status-filter" class="filter-select" style="width: auto; min-width: 210px;">
               <option value="">All Application Statuses</option>
               <option value="discovered">Discovered</option>
               <option value="evaluated">Evaluated</option>
@@ -1113,7 +1113,7 @@
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <!-- View Mode: Grid vs Group by Platform -->
             <div id="portal-view-mode-toggle" style="display: flex; background: rgba(15, 23, 42, 0.7); padding: 3px; border-radius: 8px; border: 1px solid var(--border);">
-              <button id="btn-view-grid" class="btn-view-mode active" title="Standard Cards Grid" style="padding: 5px 11px; font-size: 12px; font-weight: 600; border-radius: 6px; border: none; cursor: pointer; background: var(--primary); color: #FFFFFF; display: inline-flex; align-items: center; gap: 5px; transition: all 0.2s;">
+              <button id="btn-view-grid" class="btn-view-mode active" title="Standard Cards Grid" style="padding: 5px 11px; font-size: 12px; font-weight: 600; border-radius: 6px; border: none; cursor: pointer; background: var(--primary); color: #09090b; display: inline-flex; align-items: center; gap: 5px; transition: all 0.2s;">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
                 Grid
               </button>

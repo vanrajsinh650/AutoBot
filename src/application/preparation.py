@@ -115,10 +115,19 @@ class ApplicationPreparationService:
                     "2. Keep the tone professional, direct, and authentic.\n"
                     "3. Return only the text of the cover letter."
                 )
-                res = llm.invoke([
-                    SystemMessage(content="You are a truthful career assistant. Never invent facts or hallucinate qualifications."),
-                    HumanMessage(content=cl_prompt),
-                ])
+                from concurrent.futures import ThreadPoolExecutor
+                pool = ThreadPoolExecutor(max_workers=1)
+                try:
+                    fut = pool.submit(
+                        llm.invoke,
+                        [
+                            SystemMessage(content="You are a truthful career assistant. Never invent facts or hallucinate qualifications."),
+                            HumanMessage(content=cl_prompt),
+                        ],
+                    )
+                    res = fut.result(timeout=6.0)
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
                 cover_letter = res.content.strip() if isinstance(res.content, str) else str(res.content).strip()
             except Exception as e:
                 logger.debug(f"LLM cover letter generation fallback: {e}")

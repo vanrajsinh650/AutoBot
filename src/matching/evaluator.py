@@ -103,10 +103,19 @@ def extract_requirements_llm(
         "Return ONLY a JSON object."
     )
     try:
-        response = llm.invoke([
-            SystemMessage(content="You are an expert ATS requirement extractor. Extract requirements accurately without fabricating anything. Return JSON only."),
-            HumanMessage(content=prompt),
-        ])
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            fut = pool.submit(
+                llm.invoke,
+                [
+                    SystemMessage(content="You are an expert ATS requirement extractor. Extract requirements accurately without fabricating anything. Return JSON only."),
+                    HumanMessage(content=prompt),
+                ],
+            )
+            response = fut.result(timeout=6.0)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         content_str = response.content if isinstance(response.content, str) else str(response.content)
         clean_json = re.sub(r"^```(?:json)?\s*", "", content_str.strip())
         clean_json = re.sub(r"\s*```$", "", clean_json)
