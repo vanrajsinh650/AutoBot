@@ -386,7 +386,7 @@ def save_scraped_job(
                 company=clean_company,
                 current_url=clean_url,
                 location=clean_location,
-                auto_discover=not os.environ.get("PYTEST_CURRENT_TEST"),
+                auto_discover=False,
             )
             if resolved_apply_url:
                 is_res_valid, _ = is_valid_direct_ats_url(resolved_apply_url, title=clean_title)

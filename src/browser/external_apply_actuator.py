@@ -417,6 +417,15 @@ class ExternalApplyActuator:
         If uncertain and required, records the question for user instruction and returns ''.
         """
         candidate = getattr(self, "candidate_info", {}) or {}
+        cache = getattr(self, "_question_cache", None)
+        cache_key = (
+            re.sub(r"\s+", " ", (question or "").strip().lower()),
+            tuple(options or []),
+            field_type or "text",
+        )
+        if isinstance(cache, dict) and cache_key in cache:
+            return cache[cache_key]
+
         from src.browser.groq_form_assistant import resolve_form_question_with_confidence
         res = resolve_form_question_with_confidence(
             question=question,
@@ -426,7 +435,10 @@ class ExternalApplyActuator:
             user_id=getattr(self, "user_id", 1),
         )
         if res.get("confident") and res.get("answer"):
-            return str(res["answer"])
+            ans_str = str(res["answer"])
+            if isinstance(cache, dict):
+                cache[cache_key] = ans_str
+            return ans_str
 
         # Do not let FormRAG fabricate missing personal/contact PII or questions explicitly flagged as needing user instruction
         q_low = (question or "").lower()
@@ -443,7 +455,10 @@ class ExternalApplyActuator:
                 f_enum = FieldType.SELECT if field_type == "select" else (FieldType.RADIO if field_type == "radio" else FieldType.TEXT)
                 rag_ans = self.form_rag.answer_question(question=question, field_type=f_enum, options=options, required=required)
                 if rag_ans and rag_ans.answer and float(rag_ans.confidence or 0.0) >= 0.75:
-                    return str(rag_ans.answer)
+                    ans_str = str(rag_ans.answer)
+                    if isinstance(cache, dict):
+                        cache[cache_key] = ans_str
+                    return ans_str
             except Exception:
                 pass
 
@@ -454,6 +469,8 @@ class ExternalApplyActuator:
                 options=options,
                 reason=str(res.get("reason") or "New question needs user instruction"),
             )
+        elif isinstance(cache, dict):
+            cache[cache_key] = ""
         return ""
 
     def validate_target_domain(self, url: str) -> str:
@@ -652,6 +669,7 @@ class ExternalApplyActuator:
         """
         self.unknown_questions = []
         self._unknown_q_keys = set()
+        self._question_cache = {}
         self.last_outcome = {}
 
         target_url = apply_url or job.external_apply_url or job.url
@@ -1275,7 +1293,7 @@ class ExternalApplyActuator:
                                     )
                                     if is_cover_btn:
                                         continue
-                                is_vis = await btn.is_visible() if inspect.isawaitable(btn.is_visible()) else btn.is_visible()
+                                is_vis = await _eval_maybe_async(getattr(btn, "is_visible", None))
                                 if is_vis and hasattr(page, "expect_file_chooser"):
                                     try:
                                         async with page.expect_file_chooser(timeout=2500) as fc_info:
@@ -1692,13 +1710,9 @@ class ExternalApplyActuator:
                 val_to_fill = str(candidate.get(cand_key) or "").strip()
                 if val_to_fill.lower() in ("candidate", "user a", "user b", "unknown"):
                     val_to_fill = ""
-                if not val_to_fill:
-                    # Consult user-taught learned Q&A rules before skipping (never fabricate missing PII!)
-                    val_to_fill = self._resolve_question(q_hint, field_type="text", required=False) or ""
-                if not val_to_fill:
-                    continue
 
-                filled_this_key = False
+                # Query DOM first so we never issue learned/AI resolution for non-existent fields
+                matched_els = []
                 for sel in selector_group.split(", "):
                     try:
                         raw_els = ctx.query_selector_all(sel.strip()) if hasattr(ctx, "query_selector_all") else None
@@ -1709,49 +1723,70 @@ class ExternalApplyActuator:
                             if inspect.isawaitable(el_single):
                                 el_single = await el_single
                             raw_els = [el_single] if el_single else []
-
                         for el in raw_els:
                             if not el:
                                 continue
                             is_vis = await _eval_maybe_async(getattr(el, "is_visible", None))
                             if not is_vis:
                                 continue
-                            # Skip intl-tel-input dial search & comboboxes
                             role_attr = str(await _eval_maybe_async(el.get_attribute("role")) or "") if hasattr(el, "get_attribute") else ""
                             id_attr = str(await _eval_maybe_async(el.get_attribute("id")) or "") if hasattr(el, "get_attribute") else ""
                             if role_attr == "combobox" or "iti-" in id_attr or id_attr == "country":
                                 continue
                             if full_name_filled and cand_key in ("first_name", "last_name") and "preferred" not in sel.lower():
                                 continue
-
                             curr_v = await _eval_maybe_async(getattr(el, "input_value", None))
-                            if not str(curr_v or "").strip() and val_to_fill:
-                                target_fill = val_to_fill
-                                if cand_key == "phone":
-                                    dial_digits = re.sub(r"[^\d]", "", str(candidate.get("country_code") or ""))
-                                    if not dial_digits:
-                                        m_cc = re.match(r"^\+(\d{1,3})\D", target_fill)
-                                        if m_cc:
-                                            dial_digits = m_cc.group(1)
-                                    cand_country = str(candidate.get("country") or "").strip()
-                                    if dial_digits and cand_country:
-                                        iti_set = await self._configure_phone_country_code(
-                                            page, ctx,
-                                            country_name=cand_country,
-                                            dial_code=dial_digits,
-                                        )
-                                        if iti_set:
-                                            clean_ph = str(candidate.get("phone_clean") or re.sub(r"[^\d]", "", target_fill)[-10:])
-                                            if clean_ph:
-                                                target_fill = clean_ph
-                                await self._human_fill_input(page, ctx, el, target_fill)
-                                await human_delay(120, 220)
-                                filled_count += 1
-                            filled_this_key = True
-                            if not allow_multi:
-                                break
-                        if filled_this_key and not allow_multi:
+                            if not str(curr_v or "").strip():
+                                matched_els.append(el)
+                                if not allow_multi:
+                                    break
+                        if matched_els and not allow_multi:
                             break
+                    except Exception:
+                        continue
+
+                if not matched_els:
+                    continue
+
+                if not val_to_fill:
+                    # Consult user-taught learned Q&A rules only when a visible empty control exists
+                    try:
+                        from src.storage.db import find_learned_qa_answer
+                        learned = find_learned_qa_answer(
+                            user_id=getattr(self, "user_id", 1),
+                            question=q_hint,
+                            field_type="text",
+                        )
+                        if learned and learned.get("answer"):
+                            val_to_fill = str(learned["answer"]).strip()
+                    except Exception:
+                        pass
+                if not val_to_fill:
+                    continue
+
+                for el in matched_els:
+                    try:
+                        target_fill = val_to_fill
+                        if cand_key == "phone":
+                            dial_digits = re.sub(r"[^\d]", "", str(candidate.get("country_code") or ""))
+                            if not dial_digits:
+                                m_cc = re.match(r"^\+(\d{1,3})\D", target_fill)
+                                if m_cc:
+                                    dial_digits = m_cc.group(1)
+                            cand_country = str(candidate.get("country") or "").strip()
+                            if dial_digits and cand_country:
+                                iti_set = await self._configure_phone_country_code(
+                                    page, ctx,
+                                    country_name=cand_country,
+                                    dial_code=dial_digits,
+                                )
+                                if iti_set:
+                                    clean_ph = str(candidate.get("phone_clean") or re.sub(r"[^\d]", "", target_fill)[-10:])
+                                    if clean_ph:
+                                        target_fill = clean_ph
+                        await self._human_fill_input(page, ctx, el, target_fill)
+                        await human_delay(120, 220)
+                        filled_count += 1
                     except Exception:
                         continue
 

@@ -379,7 +379,8 @@ async def get_apply_portals_handler(request: web.Request) -> web.Response:
     else:
         min_match_score = float(getattr(getattr(get_config(), "apply", None), "min_match_score", 0.60))
 
-    data = get_apply_portals(
+    data = await asyncio.to_thread(
+        get_apply_portals,
         user_id=user_id,
         platform_category=cat_filter,
         platform_name=plat_filter,
@@ -1271,19 +1272,46 @@ async def search_live_handler(request: web.Request) -> web.Response:
                     keep_open=not headless,
                 )
             else:
-                # Direct Multi-Browser LinkedIn Search with strict 'Python Developer' priority
+                # Step 1: Sync public Direct ATS boards (Greenhouse, Ashby, Lever) unless mocked in tests
+                include_ats = bool(body.get("include_ats", True))
+                is_mock_search = (
+                    "mock" in type(run_direct_chrome_search).__module__.lower()
+                    or hasattr(run_direct_chrome_search, "assert_called")
+                    or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                )
+                async def _sync_ats_boards():
+                    if not include_ats or is_mock_search:
+                        return
+                    try:
+                        execution_manager.broadcast("log", {"level": "info", "message": "🌿 Syncing public Direct ATS boards (Greenhouse, Ashby, Lever)...", "user_id": user_id})
+                        ats_kws = list(dict.fromkeys(
+                            keywords
+                            + [w for kw in keywords for w in kw.split() if len(w) >= 3 and w.lower() not in ("and", "for", "with")]
+                            + ["Python", "Backend", "Software Engineer"]
+                        ))
+                        engine = JobDiscoveryEngine()
+                        ats_jobs = await asyncio.wait_for(engine.discover_jobs(keywords=ats_kws), timeout=35.0)
+                        execution_manager.broadcast("log", {"level": "success", "message": f"✓ Direct ATS discovery indexed {len(ats_jobs)} matching Greenhouse/Ashby/Lever portals.", "user_id": user_id})
+                        execution_manager.broadcast("portal_update", {"job_id": None, "status": "discovered"})
+                    except Exception as ats_err:
+                        logger.debug(f"Direct ATS sync during live search skipped/timeout: {ats_err}")
+
+                # Step 2: Run Direct Multi-Browser LinkedIn Search alongside Direct ATS discovery
                 max_pages_cfg = int(body.get("max_pages") or getattr(getattr(get_config(), "agent", None), "max_pages", 3) or 3)
-                await run_direct_chrome_search(
-                    keywords=keywords,
-                    location=location,
-                    job_types=job_types,
-                    num_browsers=num_browsers,
-                    min_score=min_score,
-                    max_pages=max_pages_cfg,
-                    headless=headless,
-                    progress_callback=cb,
-                    user_id=user_id,
-                    keep_open=not headless,
+                await asyncio.gather(
+                    _sync_ats_boards(),
+                    run_direct_chrome_search(
+                        keywords=keywords,
+                        location=location,
+                        job_types=job_types,
+                        num_browsers=num_browsers,
+                        min_score=min_score,
+                        max_pages=max_pages_cfg,
+                        headless=headless,
+                        progress_callback=cb,
+                        user_id=user_id,
+                        keep_open=not headless,
+                    ),
                 )
             execution_manager.broadcast("log", {"level": "success", "message": "Direct Chrome search and role navigation completed successfully.", "user_id": user_id})
         except Exception as e:

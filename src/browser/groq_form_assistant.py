@@ -58,13 +58,13 @@ def call_groq_json(prompt: str, timeout: float = 6.0) -> Optional[Dict[str, Any]
     }
 
     try:
-        req = urllib.request.Request(
-            endpoint,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        import httpx
+        # Force IPv4 transport so blackholed IPv6 routes don't burn full connect timeouts
+        transport = httpx.HTTPTransport(local_address="0.0.0.0")
+        with httpx.Client(transport=transport, timeout=max(timeout, 8.0)) as client:
+            resp = client.post(endpoint, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
             content = data["choices"][0]["message"]["content"].strip()
             if content.startswith("```"):
                 content = re.sub(r"^```(?:json)?\s*", "", content)

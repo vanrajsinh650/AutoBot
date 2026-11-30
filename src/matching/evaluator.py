@@ -51,6 +51,11 @@ _COMPILED_TECH_PATTERNS = [
     )
     for skill in COMMON_TECH_KEYWORDS
 ]
+_SKILL_LOWER_TO_NAME = {s.lower(): s for s in COMMON_TECH_KEYWORDS}
+_TECH_ANY_RE = re.compile(
+    r"\b(" + "|".join(re.escape(s.lower()) for s in COMMON_TECH_KEYWORDS) + r")\b"
+)
+_TECH_NEG_BY_SKILL = {s: neg for s, _, neg in _COMPILED_TECH_PATTERNS}
 _EXP_YEARS_RE = re.compile(r"(\d+)\+?\s*years?(?:\s+of)?\s+experience")
 
 
@@ -58,11 +63,16 @@ def extract_requirements_heuristic(description: str) -> JobRequirementsExtracted
     """Extract job requirements using deterministic text heuristics."""
     desc_lower = f" {description.lower()} "
     found_skills = []
-    for skill, pat, neg_pat in _COMPILED_TECH_PATTERNS:
-        if pat.search(desc_lower):
-            if neg_pat.search(desc_lower):
-                continue
-            found_skills.append(skill)
+    seen_skills = set()
+    for m in _TECH_ANY_RE.finditer(desc_lower):
+        sk = _SKILL_LOWER_TO_NAME.get(m.group(1))
+        if not sk or sk in seen_skills:
+            continue
+        seen_skills.add(sk)
+        neg_pat = _TECH_NEG_BY_SKILL.get(sk)
+        if neg_pat and neg_pat.search(desc_lower):
+            continue
+        found_skills.append(sk)
 
     # Years of experience heuristic (e.g. '3+ years', '5 years of experience')
     exp_matches = _EXP_YEARS_RE.findall(desc_lower)
@@ -507,6 +517,9 @@ def is_job_matching_resume(
     )
 
 
+_EVAL_JOB_FIT_CACHE: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+
+
 def evaluate_scraped_job_fit(
     title: str,
     company: str,
@@ -522,39 +535,7 @@ def evaluate_scraped_job_fit(
     Lightweight, fast, deterministic evaluation of any scraped job against the
     candidate's parsed resume and preferences.
     """
-    if not skip_alignment_check:
-        # 1. Seniority / Blacklist check
-        is_senior, kw = is_senior_or_blacklisted_title(title)
-        if is_senior:
-            return {
-                "match_score": 0.0,
-                "match_percentage": 0,
-                "is_senior": True,
-                "eligibility_status": "ineligible_seniority",
-                "matched_requirements": [],
-                "missing_requirements": [f"Seniority conflict: Title contains '{kw}'"],
-                "explanation": f"Rejected by blacklist / seniority filter: '{title}' contains '{kw}'",
-            }
-
-        # 1.5 Technology Alignment Check
-        is_aligned, align_reason = check_resume_technology_alignment(
-            title=title,
-            description=description,
-            user_id=user_id,
-            db_path=db_path,
-        )
-        if not is_aligned:
-            return {
-                "match_score": 0.0,
-                "match_percentage": 0,
-                "is_senior": False,
-                "eligibility_status": "ineligible_tech_mismatch",
-                "matched_requirements": [],
-                "missing_requirements": [align_reason],
-                "explanation": f"Rejected: {align_reason}",
-            }
-
-    # 2. Candidate profile & preferences (use preloaded if provided)
+    # Load candidate profile/preferences/evidence once so alignment + scoring reuse them
     if profile is None:
         profile = get_candidate_profile(user_id, db_path) or {
             "full_name": "Candidate",
@@ -566,6 +547,69 @@ def evaluate_scraped_job_fit(
         preferences = get_job_preferences(user_id, db_path)
     if evidence is None:
         evidence = get_resume_evidence(user_id, None, db_path)
+
+    cand_skills_list = [
+        str(s).lower().strip()
+        for s in (
+            (profile.get("technical_skills") or [])
+            + (profile.get("primary_skills") or [])
+            + ((preferences or {}).get("primary_skills") or [])
+        )
+        if s and str(s).strip()
+    ]
+    target_roles_key = tuple((preferences or {}).get("target_roles") or [])
+    cache_key = (
+        user_id,
+        str(db_path or ""),
+        skip_alignment_check,
+        title,
+        hash(description or ""),
+        tuple(sorted(set(cand_skills_list))),
+        target_roles_key,
+        len(evidence or ()),
+    )
+    cached = _EVAL_JOB_FIT_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
+
+    if not skip_alignment_check:
+        # 1. Seniority / Blacklist check
+        is_senior, kw = is_senior_or_blacklisted_title(title)
+        if is_senior:
+            res_out = {
+                "match_score": 0.0,
+                "match_percentage": 0,
+                "is_senior": True,
+                "eligibility_status": "ineligible_seniority",
+                "matched_requirements": [],
+                "missing_requirements": [f"Seniority conflict: Title contains '{kw}'"],
+                "explanation": f"Rejected by blacklist / seniority filter: '{title}' contains '{kw}'",
+            }
+            if len(_EVAL_JOB_FIT_CACHE) < 4096:
+                _EVAL_JOB_FIT_CACHE[cache_key] = res_out
+            return dict(res_out)
+
+        # 1.5 Technology Alignment Check (passing preloaded candidate_skills)
+        is_aligned, align_reason = check_resume_technology_alignment(
+            title=title,
+            description=description,
+            candidate_skills=cand_skills_list or None,
+            user_id=user_id,
+            db_path=db_path,
+        )
+        if not is_aligned:
+            res_out = {
+                "match_score": 0.0,
+                "match_percentage": 0,
+                "is_senior": False,
+                "eligibility_status": "ineligible_tech_mismatch",
+                "matched_requirements": [],
+                "missing_requirements": [align_reason],
+                "explanation": f"Rejected: {align_reason}",
+            }
+            if len(_EVAL_JOB_FIT_CACHE) < 4096:
+                _EVAL_JOB_FIT_CACHE[cache_key] = res_out
+            return dict(res_out)
 
     # 3. Requirement extraction (heuristics for fast, offline, reliable scoring)
     reqs = extract_requirements_heuristic(description or f"{title} at {company}")
@@ -581,7 +625,7 @@ def evaluate_scraped_job_fit(
 
     score_fraction = round(max(0.0, min(1.0, breakdown.overall_score / 100.0)), 2)
 
-    return {
+    res_out = {
         "match_score": score_fraction,
         "match_percentage": int(round(breakdown.overall_score)),
         "is_senior": False,
@@ -590,3 +634,6 @@ def evaluate_scraped_job_fit(
         "missing_requirements": breakdown.missing_requirements,
         "explanation": breakdown.explanation,
     }
+    if len(_EVAL_JOB_FIT_CACHE) < 4096:
+        _EVAL_JOB_FIT_CACHE[cache_key] = res_out
+    return dict(res_out)

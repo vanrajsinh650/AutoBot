@@ -174,7 +174,7 @@ async def run_direct_chrome_search(
                                 location=getattr(job, "location", "") or search_location or "",
                                 auto_discover=True,
                             ),
-                            timeout=12.0,
+                            timeout=4.5,
                         )
                         if resolved_ats and resolved_ats != final_apply_url and not any(li in resolved_ats.lower() for li in ("linkedin.com", "lnkd.in")):
                             is_val, reason = is_valid_direct_ats_url(resolved_ats, title=job.title, company=job.company)
@@ -195,7 +195,8 @@ async def run_direct_chrome_search(
                     _notify("info", f"[{worker_tag}] ⏭ Filtered low-fit role: '{job.title}' ({match_pct}% < {int(min_score_threshold*100)}%)")
 
                 try:
-                    save_scraped_job(
+                    await asyncio.to_thread(
+                        save_scraped_job,
                         title=job.title,
                         company=job.company,
                         location=job.location,

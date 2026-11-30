@@ -169,9 +169,8 @@ async def apply_to_portals(
         try:
             from src.memory.form_rag import FormRAG
             from src.memory.retriever import ProfileRetriever
-            from src.utils.llm_factory import get_llm
             retriever = ProfileRetriever(env=env)
-            form_rag_instance = FormRAG(retriever=retriever, llm=get_llm(temperature=0.0))
+            form_rag_instance = FormRAG(retriever=retriever)
             form_rag_instance.user_id = user_id
         except Exception:
             form_rag_instance = None

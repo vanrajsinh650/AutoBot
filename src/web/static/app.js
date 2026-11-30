@@ -777,6 +777,7 @@
           background: isBackground,
           headless: isBackground,
           location: "India",
+          max_pages: 1,
           target: "linkedin",
         }),
       });

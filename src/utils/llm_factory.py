@@ -136,6 +136,8 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
             temperature=temperature,
             anthropic_api_key=api_key,
             anthropic_api_url=base_url,
+            default_request_timeout=10.0,
+            max_retries=1,
         )
 
     elif provider == "groq":
