@@ -138,10 +138,24 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
             anthropic_api_url=base_url,
         )
 
+    elif provider == "groq":
+        from langchain_openai import ChatOpenAI
+        api_key = env.groq_api_key
+        base_url = validate_gateway_url(env.groq_base_url or "https://api.groq.com/openai/v1")
+        model_name = env.groq_model or "openai/gpt-oss-120b"
+        logger.info(f"[agent]🤖 LLM: Groq {model_name}[/agent]")
+        return ChatOpenAI(
+            model=model_name,
+            temperature=temperature,
+            api_key=api_key,
+            base_url=base_url,
+            request_timeout=10.0,
+        )
+
     else:
         raise ValueError(
             f"Unknown LLM_PROVIDER='{provider}'. "
-            "Set LLM_PROVIDER=openai, LLM_PROVIDER=gemini, or LLM_PROVIDER=anthropic in .env"
+            "Set LLM_PROVIDER=openai, LLM_PROVIDER=gemini, LLM_PROVIDER=anthropic, or LLM_PROVIDER=groq in .env"
         )
 
 

@@ -428,7 +428,17 @@ class ExternalApplyActuator:
         if res.get("confident") and res.get("answer"):
             return str(res["answer"])
 
-        if self.form_rag is not None:
+        # Do not let FormRAG fabricate missing personal/contact PII or questions explicitly flagged as needing user instruction
+        q_low = (question or "").lower()
+        pii_guard_terms = (
+            "street address", "postal", "zip code", "country dialing", "first name",
+            "last name", "email", "phone", "city", "state", "linkedin", "github",
+            "portfolio", "website", "current company", "current job title",
+        )
+        explicitly_unknown = (res.get("source") == "unknown")
+        is_pii_hint = any(t in q_low for t in pii_guard_terms)
+
+        if self.form_rag is not None and not is_pii_hint and not explicitly_unknown:
             try:
                 f_enum = FieldType.SELECT if field_type == "select" else (FieldType.RADIO if field_type == "radio" else FieldType.TEXT)
                 rag_ans = self.form_rag.answer_question(question=question, field_type=f_enum, options=options, required=required)
@@ -1233,6 +1243,7 @@ class ExternalApplyActuator:
                         "button:has-text('Upload Resume')",
                         "button:has-text('Upload CV')",
                         "button:has-text('Attach Resume')",
+                        "button:has-text('Attach')",
                         "[data-ph-at-id*='upload']",
                         ".dropzone",
                         "[aria-label*='upload resume' i]",
@@ -1240,10 +1251,30 @@ class ExternalApplyActuator:
                     ]
                     for sel in dropzone_selectors:
                         try:
-                            btn = ctx.query_selector(sel) if hasattr(ctx, "query_selector") else None
-                            if inspect.isawaitable(btn):
-                                btn = await btn
-                            if btn and callable(getattr(btn, "is_visible", None)):
+                            btns = ctx.query_selector_all(sel) if hasattr(ctx, "query_selector_all") else None
+                            if inspect.isawaitable(btns):
+                                btns = await btns
+                            if not isinstance(btns, list) or not btns:
+                                b_single = ctx.query_selector(sel) if hasattr(ctx, "query_selector") else None
+                                if inspect.isawaitable(b_single):
+                                    b_single = await b_single
+                                btns = [b_single] if b_single else []
+                            for btn in btns:
+                                if not btn or not callable(getattr(btn, "is_visible", None)):
+                                    continue
+                                if hasattr(ctx, "evaluate"):
+                                    is_cover_btn = await _eval_maybe_async(
+                                        ctx.evaluate(
+                                            """(b) => {
+                                                const box = b.closest('.field, .file-upload, [class*="upload" i], [class*="question" i]') || b.parentElement;
+                                                const txt = (box ? box.innerText : '').toLowerCase();
+                                                return txt.includes('cover letter') && !txt.includes('resume');
+                                            }""",
+                                            btn,
+                                        )
+                                    )
+                                    if is_cover_btn:
+                                        continue
                                 is_vis = await btn.is_visible() if inspect.isawaitable(btn.is_visible()) else btn.is_visible()
                                 if is_vis and hasattr(page, "expect_file_chooser"):
                                     try:
@@ -1256,6 +1287,8 @@ class ExternalApplyActuator:
                                         break
                                     except Exception:
                                         pass
+                            if uploaded_any:
+                                break
                         except Exception:
                             continue
 
@@ -1273,19 +1306,34 @@ class ExternalApplyActuator:
             if not await _eval_maybe_async(getattr(el, "is_visible", None)):
                 return False
 
-            # Check container single-value pill or input already has a location selected (skip inner .select__input-container!)
+            # Check container single-value pill or input already has a valid location selected (fix Ashby/portal wrong-country autofill!)
+            fl_check = (full_loc or city_query or "").lower()
+            want_india_pre = "india" in fl_check
             if hasattr(ctx, "evaluate"):
-                already = await _eval_maybe_async(
+                existing_loc_val = await _eval_maybe_async(
                     ctx.evaluate("""(el) => {
-                        if ((el.value || '').trim()) return true;
+                        if ((el.value || '').trim()) return (el.value || '').trim();
                         const p = el.parentElement || el;
                         const wrap = p.closest('.select__control, .select__value-container, .select-shell') || p.closest('[class*="control" i]') || p;
                         const sv = wrap ? wrap.querySelector('[class*="singleValue" i], [class*="single-value" i], .select__single-value') : null;
-                        return Boolean(sv && (sv.innerText || '').trim());
+                        return sv ? (sv.innerText || '').trim() : '';
                     }""", el)
                 )
-                if already:
-                    return False
+                if isinstance(existing_loc_val, str) and existing_loc_val.strip():
+                    ex_low = existing_loc_val.lower()
+                    has_india_word = bool(re.search(r"\bindia\b", ex_low))
+                    if want_india_pre and (not has_india_word or "pakistan" in ex_low):
+                        # Clear wrong-country autofill (e.g. 'Gujrat, Punjab, Pakistan' or 'Indian Wells, US') before selecting real Indian location
+                        try:
+                            await ctx.evaluate("""(el) => {
+                                const wrap = el.closest('.select__control, [class*="control" i]') || el.parentElement;
+                                const clr = wrap ? wrap.querySelector('[class*="clearIndicator" i], button[aria-label*="clear" i]') : null;
+                                if (clr) clr.click();
+                            }""", el)
+                        except Exception:
+                            pass
+                    else:
+                        return False
 
             if hasattr(el, "scroll_into_view_if_needed"):
                 await _eval_maybe_async(el.scroll_into_view_if_needed())
@@ -1293,12 +1341,24 @@ class ExternalApplyActuator:
                 await _eval_maybe_async(el.click())
             await human_delay(120, 200)
 
+            query_text = full_loc or city_query
+            if query_text and "," in query_text:
+                # e.g. "Gujarat, India" keeps Google/Mapbox geocoder inside India instead of Pakistan/UP
+                pass
+            else:
+                query_text = city_query
+            if hasattr(el, "press"):
+                try:
+                    await _eval_maybe_async(el.press("Control+a"))
+                    await _eval_maybe_async(el.press("Backspace"))
+                except Exception:
+                    pass
             if hasattr(el, "fill"):
                 await _eval_maybe_async(el.fill(""))
             if hasattr(el, "type"):
-                await _eval_maybe_async(el.type(city_query, delay=45))
+                await _eval_maybe_async(el.type(query_text, delay=45))
             elif hasattr(el, "fill"):
-                await _eval_maybe_async(el.fill(city_query))
+                await _eval_maybe_async(el.fill(query_text))
 
             # Poll up to ~2.8s for async location geocoding results, refreshing aria-controls each poll
             picked = False
@@ -1334,13 +1394,37 @@ class ExternalApplyActuator:
                         continue
 
                     best_opt = None
+                    best_score = -999
+                    cq_low = city_query.lower().strip()
+                    fl_low = full_loc.lower().strip()
+                    want_india = "india" in fl_low or "india" in cq_low
                     for o_txt, o in visible_opts:
-                        tl = o_txt.lower()
-                        if city_query.lower() in tl or "india" in tl or "gujarat" in tl:
+                        tl = o_txt.lower().strip()
+                        sc = 0
+                        if fl_low and tl == fl_low:
+                            sc += 100
+                        elif fl_low and tl.startswith(fl_low):
+                            sc += 80
+                        if cq_low and (tl.startswith(cq_low + ",") or tl == cq_low):
+                            sc += 50
+                        elif cq_low and cq_low in tl:
+                            sc += 20
+                        if want_india:
+                            if re.search(r"\bindia\b", tl):
+                                sc += 40
+                            else:
+                                sc -= 120
+                        if "gujarat" in fl_low and "gujarat" in tl and "uttar pradesh" not in tl:
+                            sc += 30
+                        if sc > best_score:
+                            best_score = sc
                             best_opt = o
-                            break
-                    if not best_opt:
-                        best_opt = visible_opts[0][1]
+                    if not best_opt or (want_india and best_score < 0):
+                        # Retry fallback only when country wasn't strictly mismatched
+                        if not want_india:
+                            best_opt = visible_opts[0][1]
+                        else:
+                            best_opt = None
                     if best_opt and hasattr(best_opt, "click"):
                         await _eval_maybe_async(best_opt.click())
                         picked = True

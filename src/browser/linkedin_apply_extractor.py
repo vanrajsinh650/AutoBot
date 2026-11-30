@@ -283,8 +283,10 @@ async def inspect_page_apply_nature(page: Page, timeout_ms: int = 8000) -> Tuple
             return null;
         }""")
 
-        if not extracted_info:
-            # Fallback: check page content with regex & detect_easy_apply_from_html
+        # When modal-gated external CTA or no JS match occurred, scan raw HTML for applyUrl / offsite redirect
+        if not extracted_info or (
+            not extracted_info.get("is_easy_apply") and not extracted_info.get("url")
+        ):
             try:
                 content = await page.content()
                 if detect_easy_apply_from_html(content):
@@ -294,7 +296,8 @@ async def inspect_page_apply_nature(page: Page, timeout_ms: int = 8000) -> Tuple
                     return (from_content, False)
             except Exception:
                 pass
-            return (None, False)
+            if not extracted_info:
+                return (None, False)
 
         if extracted_info.get("is_easy_apply"):
             # This is an in-app LinkedIn Easy Apply role

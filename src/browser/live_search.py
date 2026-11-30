@@ -129,7 +129,7 @@ async def run_direct_chrome_search(
                 final_apply_url = getattr(job, "external_apply_url", None) or getattr(job, "apply_url", None) or job.url
                 if (not job.description or len(job.description) < 120) or (not job.is_easy_apply and any(li in str(final_apply_url).lower() for li in ("linkedin.com", "lnkd.in"))):
                     try:
-                        detailed_job = await asyncio.wait_for(nav.fetch_job_details(job), timeout=12.0)
+                        detailed_job = await asyncio.wait_for(nav.fetch_job_details(job), timeout=22.0)
                         if getattr(detailed_job, "description", "") and len(detailed_job.description) > len(job.description or ""):
                             job.description = detailed_job.description
                         job.is_easy_apply = getattr(detailed_job, "is_easy_apply", job.is_easy_apply)
@@ -145,9 +145,10 @@ async def run_direct_chrome_search(
                     except (asyncio.TimeoutError, Exception) as ex:
                         logger.debug(f"[{worker_tag}] fetch_job_details fallback/timeout: {ex}")
 
-                # Evaluate resume match fit AFTER hydrating full description
+                # Evaluate resume match fit AFTER hydrating full description (off event loop so HTTP UI stays responsive)
                 from src.matching.evaluator import evaluate_scraped_job_fit
-                eval_res = evaluate_scraped_job_fit(
+                eval_res = await asyncio.to_thread(
+                    evaluate_scraped_job_fit,
                     title=job.title,
                     company=job.company,
                     description=job.description or f"Role: {job.title} at {job.company}.",
@@ -156,35 +157,34 @@ async def run_direct_chrome_search(
                 match_score = eval_res["match_score"]
                 match_pct = eval_res["match_percentage"]
 
-                # If still a LinkedIn URL, resolve direct company career portal or HTML apply link
-                if not job.is_easy_apply and any(li in str(final_apply_url).lower() for li in ("linkedin.com", "lnkd.in")):
-                    try:
-                        from src.browser.linkedin_apply_extractor import resolve_job_direct_ats_url
-                        live_resolved = await resolve_job_direct_ats_url(str(final_apply_url), timeout_sec=6)
-                        if live_resolved and not any(li in live_resolved.lower() for li in ("linkedin.com", "lnkd.in")):
-                            final_apply_url = live_resolved
-                            logger.info(f"[{worker_tag}] 🎯 Resolved HTML outbound apply link for '{job.title}' @ '{job.company}': {final_apply_url}")
-                    except Exception:
-                        pass
-
-                if not job.is_easy_apply and any(li in str(final_apply_url).lower() for li in ("linkedin.com", "lnkd.in")):
+                # If non-Easy-Apply and eligible, resolve direct external ATS portal asynchronously off-thread
+                if (
+                    match_score >= min_score_threshold
+                    and not job.is_easy_apply
+                    and any(li in str(final_apply_url).lower() for li in ("linkedin.com", "lnkd.in"))
+                ):
                     try:
                         from src.browser.company_careers_resolver import resolve_company_direct_apply_url, is_valid_direct_ats_url
-                        resolved_ats = resolve_company_direct_apply_url(
-                            title=job.title,
-                            company=job.company,
-                            current_url=final_apply_url,
-                            auto_discover=True,
+                        resolved_ats = await asyncio.wait_for(
+                            asyncio.to_thread(
+                                resolve_company_direct_apply_url,
+                                title=job.title,
+                                company=job.company,
+                                current_url=final_apply_url,
+                                location=getattr(job, "location", "") or search_location or "",
+                                auto_discover=True,
+                            ),
+                            timeout=12.0,
                         )
                         if resolved_ats and resolved_ats != final_apply_url and not any(li in resolved_ats.lower() for li in ("linkedin.com", "lnkd.in")):
-                            is_val, reason = is_valid_direct_ats_url(resolved_ats)
+                            is_val, reason = is_valid_direct_ats_url(resolved_ats, title=job.title, company=job.company)
                             if is_val:
                                 final_apply_url = resolved_ats
                                 logger.info(f"[{worker_tag}] 🎯 Resolved direct ATS apply portal for '{job.title}' @ '{job.company}': {final_apply_url}")
                             else:
                                 logger.info(f"[{worker_tag}] ⚠️ Rejected invalid ATS URL for '{job.title}' @ '{job.company}': {resolved_ats} ({reason}) — keeping LinkedIn source URL")
-                    except Exception as ex_ats:
-                        logger.debug(f"[{worker_tag}] Direct ATS portal resolution error: {ex_ats}")
+                    except (asyncio.TimeoutError, Exception) as ex_ats:
+                        logger.debug(f"[{worker_tag}] Direct ATS portal resolution fallback: {ex_ats}")
 
                 if match_score >= min_score_threshold:
                     found_jobs.append(job)

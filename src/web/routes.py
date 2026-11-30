@@ -1043,7 +1043,6 @@ async def start_run(request: web.Request) -> web.Response:
                     curr_yaml["apply"]["answers"][k] = v
                 with open(cfg_path, "w", encoding="utf-8") as f:
                     yaml.safe_dump(curr_yaml, f, default_flow_style=False, sort_keys=False)
-                from src.utils.config import get_config
                 get_config.cache_clear()
         except Exception as ex:
             logger.debug(f"Could not persist config.yaml: {ex}")
@@ -1197,7 +1196,6 @@ async def search_live_handler(request: web.Request) -> web.Response:
                     curr_yaml["apply"]["answers"][k] = v
                 with open(cfg_path, "w", encoding="utf-8") as f:
                     yaml.safe_dump(curr_yaml, f, default_flow_style=False, sort_keys=False)
-                from src.utils.config import get_config
                 get_config.cache_clear()
         except Exception as ex:
             logger.debug(f"Could not persist config.yaml: {ex}")
@@ -2278,10 +2276,14 @@ async def open_job_form_handler(request: web.Request) -> web.Response:
     from src.browser.career_page_equalizer import is_generic_career_hub_url, resolve_career_hub_requisition_offline
     if target_url and is_generic_career_hub_url(target_url) and title:
         try:
-            equalized_req = resolve_career_hub_requisition_offline(
-                hub_url=target_url,
-                target_title=title,
-                company=company,
+            equalized_req = await asyncio.wait_for(
+                asyncio.to_thread(
+                    resolve_career_hub_requisition_offline,
+                    hub_url=target_url,
+                    target_title=title,
+                    company=company,
+                ),
+                timeout=5.0,
             )
             if equalized_req:
                 clean_eq = sanitize_ats_url(equalized_req)
@@ -2301,13 +2303,20 @@ async def open_job_form_handler(request: web.Request) -> web.Response:
         except Exception as eq_err:
             logger.debug(f"[web]Career hub offline equalization skipped: {eq_err}")
 
-    # 3. Resolve direct company application ATS career portal (Workday, iCIMS, Greenhouse, etc.)
-    resolved_ats_url = resolve_company_direct_apply_url(
-        title=title,
-        company=company,
-        current_url=target_url,
-        auto_discover=True,
-    )
+    # 3. Resolve direct company application ATS career portal off the event loop (bounded latency)
+    try:
+        resolved_ats_url = await asyncio.wait_for(
+            asyncio.to_thread(
+                resolve_company_direct_apply_url,
+                title=title,
+                company=company,
+                current_url=target_url,
+                auto_discover=True,
+            ),
+            timeout=6.0,
+        )
+    except Exception:
+        resolved_ats_url = None
     if resolved_ats_url and resolved_ats_url != target_url:
         is_val, _ = is_valid_direct_ats_url(resolved_ats_url, title=title)
         if is_val:
@@ -2324,45 +2333,47 @@ async def open_job_form_handler(request: web.Request) -> web.Response:
                 conn.commit()
             raise web.HTTPFound(location=sanitize_redirect_url(clean_ats))
 
-    # 4. If target_url is a LinkedIn URL, attempt fast extraction from HTML
+    # 4. If target_url is a LinkedIn URL, attempt fast non-blocking extraction from HTML
     if any(li in target_url.lower() for li in ("linkedin.com", "lnkd.in")):
         try:
-            import urllib.request
-            req = urllib.request.Request(
-                target_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=3.5) as resp:
-                html = resp.read().decode("utf-8", errors="ignore")
-                extracted = extract_company_apply_url_from_html(html)
-                if extracted and not any(li in extracted.lower() for li in ("linkedin.com", "lnkd.in")):
-                    clean_ext = sanitize_ats_url(extracted)
-                    with get_db_connection() as conn:
-                        conn.execute(
-                            "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                            (clean_ext, stable_identifier, stable_identifier),
-                        )
-                        conn.execute(
-                            "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                            (clean_ext, stable_identifier, stable_identifier),
-                        )
-                        conn.commit()
-                    raise web.HTTPFound(location=sanitize_redirect_url(clean_ext))
+            def _fetch_html_sync(u: str) -> str:
+                import urllib.request
+                req = urllib.request.Request(
+                    u,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=3.5) as resp:
+                    return resp.read().decode("utf-8", errors="ignore")
+
+            html = await asyncio.wait_for(asyncio.to_thread(_fetch_html_sync, target_url), timeout=4.5)
+            extracted = extract_company_apply_url_from_html(html)
+            if extracted and not any(li in extracted.lower() for li in ("linkedin.com", "lnkd.in")):
+                clean_ext = sanitize_ats_url(extracted)
+                with get_db_connection() as conn:
+                    conn.execute(
+                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
+                        (clean_ext, stable_identifier, stable_identifier),
+                    )
+                    conn.execute(
+                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
+                        (clean_ext, stable_identifier, stable_identifier),
+                    )
+                    conn.commit()
+                raise web.HTTPFound(location=sanitize_redirect_url(clean_ext))
         except web.HTTPFound:
             raise
         except Exception as ex:
             logger.debug(f"Fast HTTP extraction failed in open_job_form_handler: {ex}")
 
-    # 5. If target_url is still a LinkedIn URL, launch authenticated browser extraction
+    # 5. If target_url is still a LinkedIn URL, run bounded browser extraction (preserve slugged view URL)
     if any(li in target_url.lower() for li in ("linkedin.com", "lnkd.in")):
-        match = re.search(r"(\d{6,15})", target_url)
-        canonical_linkedin = f"https://www.linkedin.com/jobs/view/{match.group(1)}/" if match else re.sub(r"https?://[a-z]{2,3}\.linkedin\.com", "https://www.linkedin.com", target_url)
+        canonical_linkedin = target_url.split("?")[0] if "/jobs/view/" in target_url else re.sub(r"https?://[a-z]{2,3}\.linkedin\.com", "https://www.linkedin.com", target_url)
         try:
             from src.browser.linkedin_apply_extractor import resolve_job_direct_ats_url
-            direct_ats = await resolve_job_direct_ats_url(canonical_linkedin, timeout_sec=12)
+            direct_ats = await asyncio.wait_for(resolve_job_direct_ats_url(canonical_linkedin, timeout_sec=6), timeout=7.5)
             if direct_ats and not any(li in direct_ats.lower() for li in ("linkedin.com", "lnkd.in")):
                 clean_ats = sanitize_ats_url(direct_ats)
                 with get_db_connection() as conn:
@@ -2382,34 +2393,7 @@ async def open_job_form_handler(request: web.Request) -> web.Response:
         except Exception as ex:
             logger.warning(f"[web]Live direct apply resolution failed for {target_url}: {ex}")
 
-        # If live browser resolution did not return an outbound ATS link, check company portal or search discovery
-        try:
-            fallback_portal = resolve_company_direct_apply_url(
-                title=title,
-                company=company,
-                current_url=canonical_linkedin,
-                auto_discover=True,
-            )
-            if fallback_portal and fallback_portal != canonical_linkedin and not any(li in fallback_portal.lower() for li in ("linkedin.com", "lnkd.in")):
-                clean_portal = sanitize_ats_url(fallback_portal)
-                with get_db_connection() as conn:
-                    conn.execute(
-                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_portal, stable_identifier, stable_identifier),
-                    )
-                    conn.execute(
-                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_portal, stable_identifier, stable_identifier),
-                    )
-                    conn.commit()
-                logger.info(f"[web]🎯 Resolved fallback direct ATS portal for '{title}' @ '{company}': {clean_portal}")
-                raise web.HTTPFound(location=sanitize_redirect_url(clean_portal))
-        except web.HTTPFound:
-            raise
-        except Exception as ex_fb:
-            logger.debug(f"Fallback direct portal resolution failed: {ex_fb}")
-
-        # If completely unknown, redirect to canonical www.linkedin.com (never regional authwall or Google)
+        # If completely unknown, redirect to public slugged LinkedIn view (never slow-block server)
         raise web.HTTPFound(location=sanitize_redirect_url(canonical_linkedin))
 
     # Fallback: Redirect directly to the authentic target_url (never generate synthetic Google search links)

@@ -200,6 +200,10 @@ class DeterministicFitScorer:
                 candidate_exp_texts.append(exp.get("company", ""))
             elif isinstance(exp, str):
                 candidate_exp_texts.append(exp)
+        if resume_evidence:
+            for ev in resume_evidence:
+                if isinstance(ev, dict) and ev.get("content"):
+                    candidate_exp_texts.append(str(ev["content"]))
 
         exp_corpus = " ".join(candidate_exp_texts).lower()
 
@@ -210,7 +214,7 @@ class DeterministicFitScorer:
                 words = [w for w in re.findall(r"\b[a-zA-Z]{4,}\b", resp.lower()) if w not in {"with", "that", "this", "from", "have", "will"}]
                 if words:
                     overlap = sum(1 for w in words if w in exp_corpus)
-                    if overlap / len(words) >= 0.35:
+                    if overlap / len(words) >= 0.25:
                         resp_matched += 1
                         matched_requirements.append(f"Responsibility Experience: {resp[:60]}...")
                     else:
@@ -231,12 +235,19 @@ class DeterministicFitScorer:
         job_tokens = set(re.findall(r"\b[a-z]{3,}\b", job_title_clean))
 
         best_role_overlap = 0.0
+        se_subrole_tokens = {
+            "developer", "engineer", "programmer", "sde", "python", "backend",
+            "django", "fastapi", "fullstack", "automation", "software", "api",
+        }
         for target in target_roles:
             target_tokens = set(re.findall(r"\b[a-z]{3,}\b", target))
             if not target_tokens:
                 continue
             common = job_tokens.intersection(target_tokens)
             overlap = len(common) / len(target_tokens)
+            if "software" in target_tokens or "engineer" in target_tokens or "developer" in target_tokens:
+                if job_tokens.intersection({"developer", "engineer", "programmer", "sde"}) and job_tokens.intersection(se_subrole_tokens - {"developer", "engineer"}):
+                    overlap = max(overlap, 0.75)
             if overlap > best_role_overlap:
                 best_role_overlap = overlap
 
@@ -251,7 +262,7 @@ class DeterministicFitScorer:
         candidate_years = 0.0
         for exp in candidate_profile.get("experience", []):
             candidate_years += 1.5  # average default per documented role
-        if candidate_years == 0 and candidate_profile.get("headline"):
+        if candidate_years == 0 and (candidate_profile.get("headline") or exp_corpus):
             candidate_years = 2.0
 
         required_years = job_reqs.min_years_experience
@@ -268,8 +279,11 @@ class DeterministicFitScorer:
 
         # Degree check
         edu_list = candidate_profile.get("education", [])
-        if job_reqs.required_degree and edu_list:
-            matched_requirements.append(f"Education: Candidate holds degrees ({len(edu_list)} records on file)")
+        has_edu_evidence = bool(
+            exp_corpus and any(k in exp_corpus for k in ("b.tech", "b.e.", "bachelor", "university", "college", "degree"))
+        )
+        if job_reqs.required_degree and (edu_list or has_edu_evidence):
+            matched_requirements.append(f"Education: Candidate holds degrees ({max(len(edu_list), 1)} records on file)")
             edu_score = 100.0
         elif not job_reqs.required_degree:
             edu_score = 90.0

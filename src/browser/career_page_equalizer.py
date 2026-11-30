@@ -342,10 +342,13 @@ async def equalize_career_hub_url(
     """
     try:
         page_url = current_url or getattr(page, "url", "") or ""
-        # 1. Quick check: Is this page a generic career directory?
-        if not is_generic_career_hub_url(page_url):
-            # Check if page has multiple job postings
-            pass
+        # 1. Never navigate away from an already-specific ATS job requisition URL
+        if not is_generic_career_hub_url(page_url) and re.search(
+            r"(/jobs?/[a-zA-Z0-9_-]{3,}|/job/[a-zA-Z0-9_-]{3,}|[?&](?:gh_jid|jobid|req|jid)=|jobs\.ashbyhq\.com/[^/]+/[0-9a-f-]{8,}|jobs\.lever\.co/[^/]+/[0-9a-f-]{8,})",
+            page_url,
+            re.IGNORECASE,
+        ):
+            return None
 
         # 2. Extract job links directly from page DOM
         links_data = await page.evaluate("""() => {

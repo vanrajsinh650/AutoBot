@@ -69,12 +69,28 @@ class FormRAG:
         self._lazy_load = False
 
     def _get_llm(self) -> Optional[BaseChatModel]:
-        """Lazy loader for LLM model."""
+        """Lazy loader for LLM model (prefers fast Groq LPU when Orbit coding proxy is active)."""
         if not self._lazy_load:
             return self._llm
         if self._llm is not None:
             return self._llm
         try:
+            from src.utils.config import get_env
+            env = get_env()
+            if (
+                env.llm_provider.lower() == "anthropic"
+                and "localhost:4981" in (env.anthropic_base_url or "")
+                and env.groq_api_key
+            ):
+                from langchain_openai import ChatOpenAI
+                self._llm = ChatOpenAI(
+                    model=env.groq_model or "openai/gpt-oss-120b",
+                    temperature=0.0,
+                    api_key=env.groq_api_key,
+                    base_url=env.groq_base_url or "https://api.groq.com/openai/v1",
+                    request_timeout=10.0,
+                )
+                return self._llm
             self._llm = get_llm(temperature=0.0)
             return self._llm
         except Exception as e:
@@ -281,6 +297,22 @@ class FormRAG:
         ])
 
         raw_text = str(response.content).strip()
+
+        # Reject coding-assistant / proxy meta-replies so garbage is never typed into form fields
+        lower_raw = raw_text.lower()
+        if any(
+            bad in lower_raw
+            for bad in (
+                "how can i help you",
+                "orbit",
+                "your message only contained",
+                "as an ai",
+                "i don't have access",
+                "not mentioned in the provided",
+                "cannot determine from the",
+            )
+        ):
+            return ""
 
         # Clean any accidental conversational prefixes
         for prefix in ("Answer:", "ANSWER:", "Response:", "Result:"):

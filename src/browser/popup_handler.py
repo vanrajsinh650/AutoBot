@@ -340,7 +340,7 @@ def is_authwall_url(url: Optional[str]) -> bool:
     if not url or not isinstance(url, str):
         return False
     u = url.lower()
-    return "authwall" in u or "sessionredirect=" in u or "login-wall" in u
+    return "authwall" in u or "sessionredirect=" in u or "session_redirect=" in u or "login-wall" in u
 
 
 async def recover_from_authwall(
@@ -370,7 +370,9 @@ async def recover_from_authwall(
     try:
         parsed = urlparse(current_url)
         qs = parse_qs(parsed.query)
-        redirect_target = unquote(qs.get("sessionRedirect", [""])[0])
+        redirect_target = unquote((qs.get("sessionRedirect") or qs.get("session_redirect") or [""])[0])
+        if redirect_target.startswith("/"):
+            redirect_target = f"https://www.linkedin.com{redirect_target}"
         if redirect_target:
             match = re.search(r"(\d{7,})", redirect_target)
             if match:

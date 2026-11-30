@@ -419,8 +419,8 @@ class LinkedInNavigator:
         if getattr(self.cfg.search, "under_10_applicants", False):
             params["f_EA"] = "true"
 
-        # Easy Apply filter
-        if getattr(self.cfg.search, "easy_apply_only", False) or getattr(self.cfg.apply, "easy_apply", False):
+        # Easy Apply filter (only restrict search results when explicitly configured as easy_apply_only)
+        if getattr(self.cfg.search, "easy_apply_only", False):
             params["f_LF"] = "f_AL"
 
         # Remote work filter
@@ -513,22 +513,6 @@ class LinkedInNavigator:
 
             job = await self._parse_job_card(card)
             if job:
-                # If this is an external apply role (not Easy Apply),
-                # resolve the direct outbound company ATS URL from the active right-hand details pane!
-                if not job.is_easy_apply:
-                    try:
-                        if idx >= 6:
-                            try:
-                                await visual_click(self.page, card, action_text=f"Selecting job #{idx+1}...", delay_after=0.2)
-                                await human_delay(300, 600)
-                            except Exception:
-                                pass
-                        direct_url = await resolve_direct_apply_url_from_page(self.page, timeout_ms=2500)
-                        if direct_url and not any(li in direct_url.lower() for li in ("linkedin.com", "lnkd.in")):
-                            job.external_apply_url = direct_url
-                            logger.info(f"[browser]🎯 Resolved direct external ATS apply URL for '{job.title}' @ '{job.company}': {direct_url}")
-                    except Exception as ex:
-                        logger.debug(f"Direct URL resolution error during search card inspection: {ex}")
                 job_postings.append(job)
 
         return job_postings
@@ -618,8 +602,10 @@ class LinkedInNavigator:
             if not job_id:
                 return None
 
-            # Always normalize job view URL to canonical www.linkedin.com to avoid regional authwalls
-            if job_id and job_id.isdigit():
+            # Preserve slugged job view URL (guest public mode loads slugged URLs cleanly without /uas/login redirect)
+            if url and "/jobs/view/" in url:
+                url = url.split("?")[0]
+            elif job_id and job_id.isdigit():
                 url = f"https://www.linkedin.com/jobs/view/{job_id}/"
 
             # 3. Company
@@ -651,13 +637,15 @@ class LinkedInNavigator:
 
             easy_badge = await card.query_selector(
                 ".job-card-container__apply-method, [aria-label*='Easy Apply'], :text('Easy Apply'), "
-                "[data-tracking-control-name*='apply-link-onsite'], .apply-button--default, "
-                ".job-search-card__benefits-item"
+                "[data-tracking-control-name*='apply-link-onsite'], .apply-button--default"
             )
             is_easy_apply = bool(easy_badge or is_easy_from_text)
+            offsite_el = await card.query_selector("[data-tracking-control-name*='apply-link-offsite']")
+            if offsite_el:
+                is_easy_apply = False
 
             # 6. Description Preview
-            snippet_el = await card.query_selector(".job-search-card__snippet, .base-search-card__metadata")
+            snippet_el = await card.query_selector(".job-search-card__snippet")
             snippet = (await snippet_el.inner_text()).strip() if snippet_el else ""
             desc = snippet if snippet else f"Position: {title} at {company}. Location: {location}."
 
@@ -807,12 +795,9 @@ class LinkedInNavigator:
                             logger.info(f"[browser]🎯 Bypassed authwall via direct ATS resolver: {resolved_ats}")
                     return job
 
-            await dismiss_sign_in_popup(self.page)
-            from src.browser.cookie_handler import dismiss_cookie_banners
-            await dismiss_cookie_banners(self.page, policy=getattr(getattr(self.cfg, "browser", None), "cookie_policy", "auto_accept"))
-            await human_delay(1000, 2000)
-
-            desc_el = await self.page.query_selector(
+            # Fast non-blocking dismiss & short hydration settle so guest descriptions extract in ~1-3s
+            await install_popup_observer(self.page)
+            desc_selectors = (
                 ".show-more-less-html__markup, "
                 ".jobs-description-content__text, "
                 ".jobs-box__html-content, "
@@ -820,6 +805,12 @@ class LinkedInNavigator:
                 ".jobs-description__content, "
                 "[class*='description__content']"
             )
+            try:
+                await self.page.wait_for_selector(desc_selectors, timeout=3500)
+            except Exception:
+                pass
+
+            desc_el = await self.page.query_selector(desc_selectors)
             if desc_el:
                 page_url = self.page.url or ""
                 # Verify loaded page matches current job to prevent cross-job description bleeding
@@ -829,13 +820,6 @@ class LinkedInNavigator:
                         logger.warning(f"[browser]Page title/URL does not match job '{job.title}' @ '{job.company}'. Skipping stale description capture.")
                         return job
 
-                await visual_scroll(
-                    self.page,
-                    distance=350,
-                    direction="down",
-                    target_element_or_selector=desc_el,
-                    action_text=f"Reading details: {job.title[:18]}...",
-                )
                 full_text = (await desc_el.inner_text()).strip()
                 if full_text:
                     job.description = full_text
@@ -849,20 +833,17 @@ class LinkedInNavigator:
                         final_is_easy = False
                         final_apply_url = direct_url
                     else:
-                        final_is_easy = job.is_easy_apply
+                        try:
+                            page_html = await self.page.content()
+                            if "apply-link-offsite" in page_html or "sign-up-modal__outlet" in page_html:
+                                final_is_easy = False
+                            elif detect_easy_apply_from_html(page_html):
+                                final_is_easy = True
+                            else:
+                                final_is_easy = job.is_easy_apply
+                        except Exception:
+                            final_is_easy = job.is_easy_apply
                         final_apply_url = getattr(job, "external_apply_url", None) or job.url
-
-                        # If not easy apply and still pointing to LinkedIn, resolve direct company portal
-                        if not final_is_easy and any(li in str(final_apply_url).lower() for li in ("linkedin.com", "lnkd.in")):
-                            try:
-                                from src.browser.company_careers_resolver import resolve_company_direct_apply_url, is_valid_direct_ats_url
-                                resolved_ats = resolve_company_direct_apply_url(title=job.title, company=job.company, current_url=final_apply_url, auto_discover=True)
-                                if resolved_ats and resolved_ats != final_apply_url and not any(li in resolved_ats.lower() for li in ("linkedin.com", "lnkd.in")):
-                                    is_val, _ = is_valid_direct_ats_url(resolved_ats, title=job.title, company=job.company)
-                                    if is_val:
-                                        final_apply_url = resolved_ats
-                            except Exception:
-                                pass
 
                     job.is_easy_apply = final_is_easy
                     job.external_apply_url = None if final_is_easy else final_apply_url
