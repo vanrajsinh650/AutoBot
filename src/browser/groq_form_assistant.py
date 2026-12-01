@@ -800,3 +800,297 @@ async def map_unrecognized_form_fields_with_groq(
         logger.debug(f"[groq-form-assistant] Map fields error: {ex}")
 
     return []
+
+
+def call_groq_vision_json(
+    prompt: str,
+    image_bytes: bytes,
+    timeout: float = 10.0,
+    model: str = "qwen/qwen3.8-27b",
+) -> Optional[Dict[str, Any]]:
+    """Execute a multimodal vision+JSON prompt against Groq using qwen/qwen3.8-27b."""
+    import base64
+
+    api_key = os.environ.get("GROQ_API_KEY", "")
+    if not api_key:
+        try:
+            from dotenv import load_dotenv
+            load_dotenv()
+            api_key = os.environ.get("GROQ_API_KEY", "")
+        except Exception:
+            pass
+    if not api_key or not image_bytes:
+        return None
+
+    base_url = os.environ.get("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL).rstrip("/")
+    endpoint = f"{base_url}/chat/completions"
+    b64_img = base64.b64encode(image_bytes).decode("ascii")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 AutoBot/2.0",
+    }
+    payload = {
+        "model": os.environ.get("GROQ_VISION_MODEL", model),
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+                ],
+            }
+        ],
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+    }
+    try:
+        import httpx
+        transport = httpx.HTTPTransport(local_address="0.0.0.0")
+        with httpx.Client(transport=transport, timeout=max(timeout, 8.0)) as client:
+            resp = client.post(endpoint, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"].strip()
+            if content.startswith("```"):
+                content = re.sub(r"^```(?:json)?\s*", "", content)
+                content = re.sub(r"\s*```$", "", content)
+            return json.loads(content)
+    except Exception as ex:
+        logger.debug(f"[groq-form-assistant] Groq Vision API call failed: {ex}")
+        return None
+
+
+async def inspect_form_screenshot_with_groq_vision(
+    page: Any,
+    job_title: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Use Groq multimodal vision (qwen/qwen3.8-27b) as a fallback when DOM heuristics find no
+    application fields, identifying either a button needed to reveal the form or page state.
+    """
+    if not hasattr(page, "screenshot"):
+        return None
+    try:
+        shot = page.screenshot(full_page=False)
+        if hasattr(shot, "__await__"):
+            shot = await shot
+        if not isinstance(shot, (bytes, bytearray)) or not shot:
+            return None
+        prompt = (
+            f"You are analyzing a screenshot of a job application webpage for '{job_title}'.\n"
+            f"Automated DOM heuristics found 0 visible application inputs.\n"
+            f"Determine the current screen state and the single best next action:\n"
+            f"- 'click_apply': if a button/link like Apply, Apply Now, Start Application, or Continue needs clicking.\n"
+            f"- 'login_required': if a Sign In / Create Account wall is blocking the form.\n"
+            f"- 'form_visible': if an application form is visible (custom canvas/shadow widgets).\n"
+            f"- 'unknown': otherwise.\n"
+            f"Output strictly a JSON object: "
+            f'{{"state": "<click_apply|login_required|form_visible|unknown>", "button_text": "<exact visible button label or empty>", "reason": "<short reason>"}}'
+        )
+        return call_groq_vision_json(prompt, bytes(shot), timeout=10.0)
+    except Exception as ex:
+        logger.debug(f"[groq-form-assistant] Vision fallback inspection failed: {ex}")
+        return None
+
+
+def _build_candidate_summary(
+    candidate: Dict[str, Any],
+    user_id: int = 1,
+    db_path: Optional[str] = None,
+) -> str:
+    """Build compact grounded candidate profile & resume summary for Groq form prompts."""
+    learned_ctx = _build_learned_rules_context(user_id=user_id, db_path=db_path)
+    summary_lines = []
+    for k, label in (
+        ("full_name", "Full Name"),
+        ("first_name", "First Name"),
+        ("last_name", "Last Name"),
+        ("email", "Email"),
+        ("phone", "Phone"),
+        ("location", "Location"),
+        ("city", "City"),
+        ("state", "State"),
+        ("country", "Country"),
+        ("linkedin", "LinkedIn"),
+        ("github", "GitHub"),
+        ("portfolio", "Portfolio"),
+        ("current_company", "Current Company"),
+        ("current_title", "Current Job Title"),
+        ("years_of_experience", "Years of Experience"),
+        ("expected_salary", "Expected Salary"),
+        ("notice_period", "Notice Period"),
+        ("work_authorization", "Work Authorization"),
+        ("sponsorship_required", "Sponsorship Required"),
+        ("willing_to_relocate", "Willing to Relocate"),
+        ("university", "University"),
+        ("degree", "Degree"),
+        ("major", "Major"),
+    ):
+        val = str(candidate.get(k) or "").strip()
+        if val and val.lower() not in ("candidate", "user a", "user b", "unknown"):
+            summary_lines.append(f"{label}: {val}")
+    if candidate.get("skills") and isinstance(candidate["skills"], list):
+        summary_lines.append("Verified Skills: " + ", ".join(str(s) for s in candidate["skills"]))
+    if candidate.get("resume_text"):
+        summary_lines.append("Candidate Resume Content (Exact Extracted Text):\n" + str(candidate["resume_text"])[:2500])
+    if learned_ctx:
+        summary_lines.append(learned_ctx.strip())
+    return "\n".join(summary_lines)
+
+
+def _norm_q_key(question: str, options: Optional[List[str]], field_type: str) -> tuple[str, tuple[str, ...], str]:
+    return (
+        re.sub(r"\s+", " ", (question or "").strip().lower()),
+        tuple(str(o) for o in (options or [])),
+        field_type or "text",
+    )
+
+
+def batch_resolve_form_questions_with_groq(
+    questions: List[Dict[str, Any]],
+    candidate_info: Optional[Dict[str, Any]] = None,
+    user_id: int = 1,
+    db_path: Optional[str] = None,
+) -> Dict[tuple[str, tuple[str, ...], str], Dict[str, Any]]:
+    """
+    Resolve a full page of form questions in a single batched Groq call after checking
+    deterministic profile & user-taught rules. Returns results keyed by normalized tuple.
+    """
+    candidate = candidate_info or {}
+    results: Dict[tuple[str, tuple[str, ...], str], Dict[str, Any]] = {}
+    pending_llm: List[Dict[str, Any]] = []
+    seen_keys = set()
+
+    for idx, q_item in enumerate(questions or []):
+        q_text = str(q_item.get("question") or "").strip()
+        if not q_text:
+            continue
+        f_type = str(q_item.get("field_type") or "text")
+        opts = [str(o) for o in (q_item.get("options") or []) if str(o).strip()]
+        nkey = _norm_q_key(q_text, opts, f_type)
+        if nkey in seen_keys:
+            continue
+        seen_keys.add(nkey)
+
+        det = _resolve_deterministic_or_learned(
+            question=q_text,
+            options=opts or None,
+            field_type=f_type,
+            candidate_info=candidate,
+            user_id=user_id,
+            db_path=db_path,
+        )
+        if det and det.get("confident") and det.get("answer"):
+            results[nkey] = det
+            continue
+
+        # Never ask LLM to invent missing PII/work-history identifiers
+        q_low = q_text.lower()
+        if any(p in q_low for p in (
+            "first name", "last name", "full name", "preferred name",
+            "email", "phone", "mobile", "street address", "postal", "zip code",
+            "linkedin", "github", "portfolio", "website",
+            "current company", "current title", "expected salary", "expected ctc", "notice period",
+        )):
+            results[nkey] = {
+                "answer": "",
+                "confident": False,
+                "source": "unknown",
+                "reason": f"Missing verified profile/learned value for: {q_text}",
+            }
+            continue
+
+        pending_llm.append({
+            "idx": len(pending_llm),
+            "nkey": nkey,
+            "question": q_text,
+            "field_type": f_type,
+            "options": opts,
+            "required": bool(q_item.get("required", False)),
+        })
+
+    if not pending_llm:
+        return results
+
+    candidate_summary = _build_candidate_summary(candidate, user_id=user_id, db_path=db_path)
+    payload_items = [
+        {
+            "idx": it["idx"],
+            "question": it["question"],
+            "field_type": it["field_type"],
+            "options": it["options"],
+            "required": it["required"],
+        }
+        for it in pending_llm
+    ]
+    prompt = (
+        f"You are AutoBot Job Application Form Assistant.\n"
+        f"Candidate Profile, Resume & User-Taught Rules:\n{candidate_summary}\n\n"
+        f"Resolve ALL listed form questions below in one response.\n"
+        f"Questions JSON:\n{json.dumps(payload_items, indent=2)}\n\n"
+        f"STRICT GROUNDING RULES:\n"
+        f"1. If 'options' is non-empty, 'answer' MUST be an EXACT string copied from 'options'.\n"
+        f"2. Answer ONLY using facts explicitly in Candidate Profile, Candidate Resume Content, or User-Taught Rules.\n"
+        f"3. NEVER invent opinions, company-specific essays ('Why this company?'), demographics, unverified skills, or missing personal data.\n"
+        f"4. Whenever confidence < 0.75 or info is not explicitly stated above, set needs_user_input=true and answer=''.\n"
+        f"Output strictly a JSON object:\n"
+        f'{{"answers": [{{"idx": 0, "answer": "<exact string or empty>", "confidence": 0.0, "needs_user_input": false, "reason": "<short reason>"}}]}}'
+    )
+
+    res = call_groq_json(prompt, timeout=10.0)
+    by_idx: Dict[int, Dict[str, Any]] = {}
+    if res and isinstance(res.get("answers"), list):
+        for item in res["answers"]:
+            if isinstance(item, dict) and isinstance(item.get("idx"), int):
+                by_idx[item["idx"]] = item
+
+    for it in pending_llm:
+        nkey = it["nkey"]
+        ans_obj = by_idx.get(it["idx"])
+        if not ans_obj or ans_obj.get("needs_user_input") is True:
+            results[nkey] = {
+                "answer": "",
+                "confident": False,
+                "source": "unknown",
+                "reason": str((ans_obj or {}).get("reason") or f"New question requires user instruction: {it['question']}"),
+            }
+            continue
+        try:
+            conf = float(ans_obj.get("confidence", 0.85))
+        except Exception:
+            conf = 0.85
+        raw_ans = str(ans_obj.get("answer") or "").strip()
+        if not raw_ans or conf < 0.75:
+            results[nkey] = {
+                "answer": "",
+                "confident": False,
+                "source": "unknown",
+                "reason": str(ans_obj.get("reason") or f"Low confidence ({conf:.2f}) for: {it['question']}"),
+            }
+            continue
+
+        matched_ans = raw_ans
+        if it["options"]:
+            low_ans = raw_ans.lower()
+            opt_match = next((o for o in it["options"] if o.lower().strip() == low_ans), None)
+            if not opt_match:
+                opt_match = next((o for o in it["options"] if low_ans in o.lower() or o.lower() in low_ans), None)
+            if not opt_match:
+                results[nkey] = {
+                    "answer": "",
+                    "confident": False,
+                    "source": "unknown",
+                    "reason": f"Batched answer '{raw_ans}' did not match allowed options",
+                }
+                continue
+            matched_ans = opt_match
+
+        results[nkey] = {
+            "answer": matched_ans,
+            "confident": True,
+            "source": "llm",
+            "reason": str(ans_obj.get("reason") or "Batched AI grounded answer"),
+        }
+
+    return results

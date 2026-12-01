@@ -418,13 +418,32 @@ class ExternalApplyActuator:
         """
         candidate = getattr(self, "candidate_info", {}) or {}
         cache = getattr(self, "_question_cache", None)
+        unknown_reasons = getattr(self, "_batch_unknown_reasons", None)
         cache_key = (
             re.sub(r"\s+", " ", (question or "").strip().lower()),
             tuple(options or []),
             field_type or "text",
         )
         if isinstance(cache, dict) and cache_key in cache:
-            return cache[cache_key]
+            ans_cached = cache[cache_key]
+            if ans_cached:
+                return ans_cached
+            if required and isinstance(unknown_reasons, dict) and cache_key in unknown_reasons:
+                self._record_unknown_question(
+                    question=question,
+                    field_type=field_type,
+                    options=options,
+                    reason=unknown_reasons[cache_key],
+                )
+            return ""
+        if required and isinstance(unknown_reasons, dict) and cache_key in unknown_reasons:
+            self._record_unknown_question(
+                question=question,
+                field_type=field_type,
+                options=options,
+                reason=unknown_reasons[cache_key],
+            )
+            return ""
 
         from src.browser.groq_form_assistant import resolve_form_question_with_confidence
         res = resolve_form_question_with_confidence(
@@ -472,6 +491,208 @@ class ExternalApplyActuator:
         elif isinstance(cache, dict):
             cache[cache_key] = ""
         return ""
+
+    async def _prefetch_batch_form_answers(self, page: Any) -> int:
+        """
+        Collect unfilled visible form fields (ARIA/DOM + open Shadow DOM) across contexts in one
+        snapshot pass and resolve them in a single batched Groq request before human-paced filling.
+        """
+        collected: List[Dict[str, Any]] = []
+        contexts = self._get_interactive_contexts(page)
+        for ctx in contexts:
+            if not hasattr(ctx, "evaluate"):
+                continue
+            try:
+                raw_fields = await _eval_maybe_async(
+                    ctx.evaluate("""() => {
+                        const out = [];
+                        const walkDocs = (root, acc = []) => {
+                            acc.push(root);
+                            for (const el of root.querySelectorAll('*')) {
+                                if (el.shadowRoot) walkDocs(el.shadowRoot, acc);
+                            }
+                            return acc;
+                        };
+                        const roots = walkDocs(document);
+                        const qAll = (sel) => roots.flatMap(r => Array.from(r.querySelectorAll(sel)));
+                        const getLabel = (el) => {
+                            let label = '';
+                            if (el.id) {
+                                try {
+                                    for (const r of roots) {
+                                        const l = r.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                                        if (l) { label = l.innerText || ''; break; }
+                                    }
+                                } catch (e) {}
+                            }
+                            if (!label && el.closest && el.closest('label')) label = el.closest('label').innerText || '';
+                            if (!label && el.closest) {
+                                const w = el.closest('.application-question, .ashby-application-form-field-entry, [class*="question" i], .field, fieldset');
+                                if (w) {
+                                    const ql = w.querySelector('.application-label, label, legend');
+                                    if (ql) label = ql.innerText || '';
+                                }
+                            }
+                            if (!label) label = el.getAttribute('aria-label') || el.placeholder || el.name || el.id || '';
+                            return label.trim().replace(/\\s+/g, ' ');
+                        };
+
+                        // 1. Native <select> elements
+                        for (const sel of qAll('select')) {
+                            if (sel.offsetWidth === 0 && sel.offsetHeight === 0 && !sel.offsetParent) continue;
+                            const opts = Array.from(sel.options || []).map(o => (o.text || '').trim())
+                                .filter(t => t && !t.toLowerCase().startsWith('select') && !t.toLowerCase().startsWith('choose') && !t.startsWith('--'));
+                            if (!opts.length) continue;
+                            const curr = (sel.value || '').trim();
+                            if (curr && curr !== '0' && curr !== '-1' && opts.some((_, i) => (sel.options[i]?.value || '') === curr)) continue;
+                            const lbl = getLabel(sel);
+                            if (lbl) out.push({ question: lbl, field_type: 'select', options: opts, required: Boolean(sel.required || sel.getAttribute('aria-required') === 'true' || lbl.includes('*') || lbl.includes('✱')) });
+                        }
+
+                        // 2. Radio groups
+                        const groups = {};
+                        for (const r of qAll('input[type="radio"]')) {
+                            if (r.offsetWidth === 0 && r.offsetHeight === 0 && !r.offsetParent) continue;
+                            const name = r.name || r.getAttribute('data-automation-id') || ('rg_' + (r.id || ''));
+                            if (!groups[name]) groups[name] = [];
+                            groups[name].push(r);
+                        }
+                        for (const [gName, items] of Object.entries(groups)) {
+                            if (items.some(x => x.checked)) continue;
+                            const opts = items.map(x => {
+                                let l = '';
+                                if (x.id) { try { const lb = document.querySelector(`label[for="${CSS.escape(x.id)}"]`); if (lb) l = lb.innerText || ''; } catch(e){} }
+                                if (!l && x.closest('label')) l = x.closest('label').innerText || '';
+                                return (l || x.value || '').trim();
+                            }).filter(Boolean);
+                            const fs = items[0].closest('fieldset, [role="radiogroup"], .application-question, .ashby-application-form-field-entry, [class*="question" i]');
+                            const qEl = fs ? fs.querySelector('legend, .application-label, label:not(:has(input[type="radio"])), h3, h4') : null;
+                            const qTxt = ((qEl ? qEl.innerText : '') || gName).trim().replace(/\\s+/g, ' ');
+                            if (qTxt && opts.length) out.push({ question: qTxt, field_type: 'radio', options: opts, required: Boolean(qTxt.includes('*') || qTxt.includes('✱')) });
+                        }
+
+                        // 3. Ashby pill toggle button groups
+                        for (const entry of qAll('.ashby-application-form-field-entry, [class*="fieldEntry" i]')) {
+                            if (entry.offsetWidth === 0 && entry.offsetHeight === 0) continue;
+                            const hasInp = Array.from(entry.querySelectorAll('input, textarea, select')).some(i => i.type !== 'checkbox' && (i.offsetWidth > 0 || i.offsetHeight > 0));
+                            if (hasInp) continue;
+                            const btns = Array.from(entry.querySelectorAll('button')).filter(b => b.offsetWidth > 0 && b.offsetHeight > 0);
+                            if (btns.length < 2 || btns.length > 5) continue;
+                            const texts = btns.map(b => (b.innerText || '').trim());
+                            if (texts.some(t => !t || t.length > 35)) continue;
+                            const active = btns.some(b => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('data-selected') === 'true' || /active|selected/i.test(b.className || ''));
+                            if (active) continue;
+                            const lbl = (entry.querySelector('label, [class*="label" i]')?.innerText || '').trim().replace(/\\s+/g, ' ');
+                            if (lbl) out.push({ question: lbl, field_type: 'radio', options: texts, required: Boolean(lbl.includes('*') || lbl.includes('✱')) });
+                        }
+
+                        // 4. Empty required / screening text inputs & textareas (skip known contact PII & comboboxes)
+                        for (const el of qAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="search"]), textarea')) {
+                            if (el.offsetWidth === 0 && el.offsetHeight === 0 && !el.offsetParent) continue;
+                            if ((el.value || '').trim()) continue;
+                            const role = el.getAttribute('role') || '';
+                            const elId = el.id || '';
+                            if (role === 'combobox' || el.getAttribute('aria-autocomplete') || elId.startsWith('iti-')) continue;
+                            const lbl = getLabel(el);
+                            if (!lbl) continue;
+                            const isReq = Boolean(el.required || el.getAttribute('aria-required') === 'true' || lbl.includes('*') || lbl.includes('✱'));
+                            if (isReq) out.push({ question: lbl, field_type: 'text', options: [], required: true });
+                        }
+                        return out.slice(0, 30);
+                    }""")
+                )
+                if isinstance(raw_fields, list):
+                    for f in raw_fields:
+                        if isinstance(f, dict) and f.get("question"):
+                            collected.append(f)
+            except Exception:
+                continue
+
+        if not collected:
+            return 0
+
+        try:
+            from src.browser.groq_form_assistant import batch_resolve_form_questions_with_groq
+            candidate = getattr(self, "candidate_info", {}) or {}
+            resolved_map = batch_resolve_form_questions_with_groq(
+                questions=collected,
+                candidate_info=candidate,
+                user_id=getattr(self, "user_id", 1),
+            )
+            cache = getattr(self, "_question_cache", None)
+            if not isinstance(cache, dict):
+                self._question_cache = {}
+                cache = self._question_cache
+            unknown_reasons = getattr(self, "_batch_unknown_reasons", None)
+            if not isinstance(unknown_reasons, dict):
+                self._batch_unknown_reasons = {}
+                unknown_reasons = self._batch_unknown_reasons
+
+            cached_count = 0
+            for k, val in resolved_map.items():
+                if val.get("confident") and val.get("answer"):
+                    cache[k] = str(val["answer"])
+                    cached_count += 1
+                elif val.get("source") == "unknown":
+                    cache[k] = ""
+                    unknown_reasons[k] = str(val.get("reason") or "New question needs user instruction")
+            return cached_count
+        except Exception as b_err:
+            logger.debug(f"[browser]Batch form resolution skipped cleanly: {b_err}")
+            return 0
+
+    async def _audit_validation_errors(self, page: Any) -> Dict[str, List[str]]:
+        """
+        Inspect rendered DOM/ARIA validation states (aria-invalid, visible error alerts,
+        unfilled required controls) right after filling to detect missed fields cleanly.
+        """
+        invalid_labels: List[str] = []
+        missing_required: List[str] = []
+        contexts = self._get_interactive_contexts(page)
+        for ctx in contexts:
+            if not hasattr(ctx, "evaluate"):
+                continue
+            try:
+                res = await _eval_maybe_async(
+                    ctx.evaluate("""() => {
+                        const invalid = [];
+                        const missing = [];
+                        const labelFor = (el) => {
+                            let l = '';
+                            if (el.id) { try { const lb = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (lb) l = lb.innerText || ''; } catch(e){} }
+                            if (!l && el.closest) {
+                                const w = el.closest('.application-question, .ashby-application-form-field-entry, [class*="question" i], .field, fieldset');
+                                if (w) { const ql = w.querySelector('.application-label, label, legend'); if (ql) l = ql.innerText || ''; }
+                            }
+                            return (l || el.getAttribute('aria-label') || el.placeholder || el.name || el.id || '').trim().replace(/\\s+/g, ' ');
+                        };
+                        for (const el of document.querySelectorAll('[aria-invalid="true"], .field-error, [role="alert"]')) {
+                            if (el.offsetWidth === 0 && el.offsetHeight === 0) continue;
+                            const lbl = el.hasAttribute('aria-invalid') ? labelFor(el) : (el.innerText || '').trim().replace(/\\s+/g, ' ');
+                            if (lbl && !invalid.includes(lbl)) invalid.push(lbl.slice(0, 120));
+                        }
+                        for (const el of document.querySelectorAll('input[required]:not([type="hidden"]):not([type="file"]):not([type="radio"]):not([type="checkbox"]), textarea[required], select[required], [aria-required="true"]:not([type="radio"]):not([type="checkbox"])')) {
+                            if (el.offsetWidth === 0 && el.offsetHeight === 0) continue;
+                            const role = el.getAttribute('role') || '';
+                            if (role === 'combobox') {
+                                const wrap = (el.parentElement || el).closest('.select__control, [class*="control" i]');
+                                const sv = wrap ? wrap.querySelector('[class*="singleValue" i], [class*="single-value" i], .select__single-value') : null;
+                                if ((el.value || '').trim() || (sv && (sv.innerText || '').trim())) continue;
+                            } else if ((el.value || '').trim()) {
+                                continue;
+                            }
+                            const lbl = labelFor(el);
+                            if (lbl && !missing.includes(lbl)) missing.push(lbl.slice(0, 120));
+                        }
+                        return { invalid: invalid.slice(0, 10), missing: missing.slice(0, 10) };
+                    }""")
+                )
+                if isinstance(res, dict):
+                    invalid_labels.extend(res.get("invalid") or [])
+                    missing_required.extend(res.get("missing") or [])
+            except Exception:
+                continue
+        return {"invalid": invalid_labels, "missing_required": missing_required}
 
     def validate_target_domain(self, url: str) -> str:
         """
@@ -670,6 +891,7 @@ class ExternalApplyActuator:
         self.unknown_questions = []
         self._unknown_q_keys = set()
         self._question_cache = {}
+        self._batch_unknown_reasons = {}
         self.last_outcome = {}
 
         target_url = apply_url or job.external_apply_url or job.url
@@ -777,6 +999,9 @@ class ExternalApplyActuator:
                 logger.info(f"[browser]📝 Processing application form step {step_num}...[/browser]")
                 await dismiss_cookie_banners(tab, policy=cookie_pol)
 
+                # 0. Pre-resolve all visible form questions in 1 batched Groq call before typing
+                await self._prefetch_batch_form_answers(tab)
+
                 # 1. Upload Resume if not yet uploaded
                 if not resume_uploaded:
                     resume_uploaded = await self._upload_resume(tab)
@@ -812,6 +1037,29 @@ class ExternalApplyActuator:
                 extra_filled += await self._fill_checkboxes(tab)
                 extra_filled += await self._fill_all_unrecognized_with_ai(tab)
                 total_filled_fields += extra_filled
+
+                # 9. Post-Fill Validation Audit: catch aria-invalid or missed required controls early
+                audit = await self._audit_validation_errors(tab)
+                if audit.get("missing_required") or audit.get("invalid"):
+                    rec_pass = await self._fill_select_dropdowns(tab)
+                    rec_pass += await self._fill_all_unrecognized_with_ai(tab)
+                    total_filled_fields += rec_pass
+
+                # Vision fallback (qwen/qwen3.8-27b) when DOM found nothing on step 1
+                if step_num == 1 and total_filled_fields == 0 and not resume_uploaded:
+                    try:
+                        from src.browser.groq_form_assistant import inspect_form_screenshot_with_groq_vision
+                        v_res = await inspect_form_screenshot_with_groq_vision(tab, job.title)
+                        if isinstance(v_res, dict) and v_res.get("state") == "click_apply" and v_res.get("button_text"):
+                            btn_txt = str(v_res["button_text"]).strip()
+                            loc = tab.get_by_role("button", name=btn_txt) if hasattr(tab, "get_by_role") else None
+                            if loc and hasattr(loc, "first"):
+                                await loc.first.click(timeout=4000)
+                                await human_delay(1200, 2000)
+                                resume_uploaded = await self._upload_resume(tab)
+                                total_filled_fields += await self._fill_contact_fields(tab)
+                    except Exception:
+                        pass
 
                 # Re-check challenges during form filling
                 await self.check_security_challenges(tab)

@@ -7,7 +7,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.browser.groq_form_assistant import (
+    _norm_q_key,
+    batch_resolve_form_questions_with_groq,
     identify_apply_button_with_groq,
+    inspect_form_screenshot_with_groq_vision,
     map_unrecognized_form_fields_with_groq,
 )
 
@@ -53,3 +56,96 @@ async def test_map_unrecognized_form_fields_with_groq():
         assert len(mappings) == 2
         assert mappings[0]["fill_value"] == "Vanraj"
         assert mappings[1]["fill_value"] == "Solanki"
+
+
+def test_batch_resolve_form_questions_single_call(tmp_path):
+    db_file = str(tmp_path / "batch.db")
+    from src.storage.db import init_db
+    init_db(db_file)
+
+    questions = [
+        {"question": "Are you legally authorized to work in India?", "field_type": "select", "options": ["Yes", "No"], "required": True},
+        {"question": "Describe a distributed backend system from your experience.", "field_type": "text", "options": [], "required": True},
+        {"question": "Why do you want to work at Discord?", "field_type": "text", "options": [], "required": True},
+    ]
+
+    mock_batch_resp = {
+        "answers": [
+            {"idx": 0, "answer": "Built production FastAPI workflows and REST APIs.", "confidence": 0.92, "needs_user_input": False, "reason": "Grounded in resume"},
+            {"idx": 1, "answer": "", "confidence": 0.1, "needs_user_input": True, "reason": "Company-specific motivation"},
+        ]
+    }
+    cand = {"first_name": "Vanraj", "last_name": "Solanki", "location": "Gujarat, India", "skills": ["Python", "FastAPI"], "work_authorization": "Yes"}
+
+    with patch("src.browser.groq_form_assistant.call_groq_json", return_value=mock_batch_resp) as m_groq:
+        res_map = batch_resolve_form_questions_with_groq(questions, candidate_info=cand, db_path=db_file)
+        assert m_groq.call_count == 1
+
+    k0 = _norm_q_key("Are you legally authorized to work in India?", ["Yes", "No"], "select")
+    k1 = _norm_q_key("Describe a distributed backend system from your experience.", [], "text")
+    k2 = _norm_q_key("Why do you want to work at Discord?", [], "text")
+    assert res_map[k0]["confident"] is True and res_map[k0]["answer"] == "Yes"
+    assert res_map[k1]["confident"] is True and "FastAPI" in res_map[k1]["answer"]
+    assert res_map[k2]["confident"] is False and res_map[k2]["source"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_inspect_form_screenshot_with_groq_vision():
+    mock_page = AsyncMock()
+    mock_page.screenshot.return_value = b"\x89PNG\r\n\x1a\nfake"
+    mock_vision = {"state": "click_apply", "button_text": "Apply for this job", "reason": "Primary CTA visible"}
+
+    with patch("src.browser.groq_form_assistant.call_groq_vision_json", return_value=mock_vision) as m_vis:
+        out = await inspect_form_screenshot_with_groq_vision(mock_page, job_title="Backend Engineer")
+        assert m_vis.call_count == 1
+        assert out["state"] == "click_apply"
+        assert out["button_text"] == "Apply for this job"
+
+
+@pytest.mark.asyncio
+async def test_actuator_prefetch_and_validation_audit(tmp_path):
+    from src.browser.external_apply_actuator import ExternalApplyActuator
+
+    mock_ctx = AsyncMock()
+    mock_page = AsyncMock()
+    mock_page.is_closed = lambda: False
+    mock_page.frames = []
+    mock_page.evaluate.side_effect = [
+        [
+            {"question": "Primary backend stack?", "field_type": "select", "options": ["Python / FastAPI", "Ruby"], "required": True},
+            {"question": "Why this company?", "field_type": "text", "options": [], "required": True},
+        ],
+        {"invalid": ["Why this company?"], "missing": ["Why this company?"]},
+    ]
+
+    act = ExternalApplyActuator(
+        context=mock_ctx,
+        candidate_info={"first_name": "Vanraj", "last_name": "Solanki", "skills": ["Python", "FastAPI"]},
+    )
+    act._question_cache = {}
+    act._batch_unknown_reasons = {}
+
+    fake_batch = {
+        _norm_q_key("Primary backend stack?", ["Python / FastAPI", "Ruby"], "select"): {
+            "answer": "Python / FastAPI", "confident": True, "source": "llm", "reason": "In resume",
+        },
+        _norm_q_key("Why this company?", [], "text"): {
+            "answer": "", "confident": False, "source": "unknown", "reason": "Needs user input",
+        },
+    }
+    with patch("src.browser.groq_form_assistant.batch_resolve_form_questions_with_groq", return_value=fake_batch):
+        cached = await act._prefetch_batch_form_answers(mock_page)
+        assert cached == 1
+
+    # _resolve_question must use pre-fetched cache without calling resolve_form_question_with_confidence
+    with patch("src.browser.groq_form_assistant.resolve_form_question_with_confidence") as m_single:
+        ans = act._resolve_question("Primary backend stack?", options=["Python / FastAPI", "Ruby"], field_type="select", required=True)
+        assert ans == "Python / FastAPI"
+        unk = act._resolve_question("Why this company?", options=None, field_type="text", required=True)
+        assert unk == ""
+        assert m_single.call_count == 0
+        assert len(act.unknown_questions) == 1
+
+    audit = await act._audit_validation_errors(mock_page)
+    assert audit["invalid"] == ["Why this company?"]
+    assert audit["missing_required"] == ["Why this company?"]
