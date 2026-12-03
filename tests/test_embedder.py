@@ -159,3 +159,16 @@ def test_init_qdrant_client_fallback():
         client = init_qdrant_client(env, fallback_to_local=True)
         assert client == mock_local
         assert mock_qdrant.call_count == 2
+
+
+def test_init_qdrant_client_local_singleton(tmp_path):
+    """Verify repeated local fallback calls reuse one client without AlreadyLocked."""
+    from src.ingestion.embedder import _LOCAL_QDRANT_CACHE
+    _LOCAL_QDRANT_CACHE.clear()
+    env = EnvSettings(qdrant_url="http://127.0.0.1:19999")
+    q_dir = str(tmp_path / "q_local")
+    c1 = init_qdrant_client(env, fallback_to_local=True, local_path=q_dir)
+    c2 = init_qdrant_client(env, fallback_to_local=True, local_path=q_dir)
+    assert c1 is c2
+    c1.close()
+    _LOCAL_QDRANT_CACHE.clear()

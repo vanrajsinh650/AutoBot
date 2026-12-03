@@ -21,13 +21,18 @@ Vector search is the algorithmic foundation of RAG (Retrieval-Augmented Generati
    Payload indexes enable sub-millisecond pre-filtering prior to HNSW graph traversal.
 """
 
+import os
 from pathlib import Path
-from typing import List, Optional
+import threading
+from typing import Dict, List, Optional
 import uuid
 
 from langchain_core.embeddings import Embeddings
 from qdrant_client import QdrantClient
 from qdrant_client.http import models
+
+_LOCAL_QDRANT_LOCK = threading.Lock()
+_LOCAL_QDRANT_CACHE: Dict[str, QdrantClient] = {}
 
 from src.ingestion.models import DocumentChunk, IngestionSource, SectionType
 from src.utils.config import EnvSettings
@@ -108,7 +113,17 @@ def init_qdrant_client(
                 f"Falling back to embedded local storage at '{local_path}'."
             )
             Path(local_path).mkdir(parents=True, exist_ok=True)
-            return QdrantClient(path=local_path)
+            # Bypass singleton cache when QdrantClient is mocked in unit tests
+            if not isinstance(QdrantClient, type):
+                return QdrantClient(path=local_path)
+            abs_local = os.path.abspath(local_path)
+            with _LOCAL_QDRANT_LOCK:
+                cached = _LOCAL_QDRANT_CACHE.get(abs_local)
+                if cached is not None:
+                    return cached
+                client_local = QdrantClient(path=local_path)
+                _LOCAL_QDRANT_CACHE[abs_local] = client_local
+                return client_local
         else:
             raise ConnectionError(
                 f"Failed to connect to Qdrant at {env.qdrant_url}: {e}"

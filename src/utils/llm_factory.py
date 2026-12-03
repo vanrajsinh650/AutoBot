@@ -105,25 +105,58 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
                     ).strip()
                 return msg
 
-            def _generate(self, *args, **kwargs):
-                res = super()._generate(*args, **kwargs)
-                for gen in res.generations:
-                    self._clean_msg(gen.message)
-                    if hasattr(gen, "text"):
-                        gen.text = re.sub(
-                            r"^>\s*🪐\s*\*\*Engine:\*\*.*?\n\n", "", gen.text, flags=re.DOTALL
-                        ).strip()
-                return res
+            def _get_fallback_llm(self):
+                if env.groq_api_key:
+                    from langchain_openai import ChatOpenAI
+                    return ChatOpenAI(
+                        model=env.groq_model or "openai/gpt-oss-120b",
+                        temperature=self.temperature or 0.0,
+                        api_key=env.groq_api_key,
+                        base_url=validate_gateway_url(env.groq_base_url or "https://api.groq.com/openai/v1"),
+                        request_timeout=10.0,
+                    )
+                if env.gemini_api_key:
+                    from langchain_google_genai import ChatGoogleGenerativeAI
+                    return ChatGoogleGenerativeAI(
+                        model="gemini-2.5-flash",
+                        temperature=self.temperature or 0.0,
+                        google_api_key=env.gemini_api_key,
+                    )
+                return None
 
-            async def _agenerate(self, *args, **kwargs):
-                res = await super()._agenerate(*args, **kwargs)
-                for gen in res.generations:
-                    self._clean_msg(gen.message)
-                    if hasattr(gen, "text"):
-                        gen.text = re.sub(
-                            r"^>\s*🪐\s*\*\*Engine:\*\*.*?\n\n", "", gen.text, flags=re.DOTALL
-                        ).strip()
-                return res
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                try:
+                    res = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+                    for gen in res.generations:
+                        self._clean_msg(gen.message)
+                        if hasattr(gen, "text"):
+                            gen.text = re.sub(
+                                r"^>\s*🪐\s*\*\*Engine:\*\*.*?\n\n", "", gen.text, flags=re.DOTALL
+                            ).strip()
+                    return res
+                except Exception as orb_err:
+                    fb = self._get_fallback_llm()
+                    if fb is not None:
+                        logger.warning(f"[agent]Primary gateway failed ({orb_err}); switching to pay-as-you-go fallback.[/agent]")
+                        return fb._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+                    raise
+
+            async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
+                try:
+                    res = await super()._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
+                    for gen in res.generations:
+                        self._clean_msg(gen.message)
+                        if hasattr(gen, "text"):
+                            gen.text = re.sub(
+                                r"^>\s*🪐\s*\*\*Engine:\*\*.*?\n\n", "", gen.text, flags=re.DOTALL
+                            ).strip()
+                    return res
+                except Exception as orb_err:
+                    fb = self._get_fallback_llm()
+                    if fb is not None:
+                        logger.warning(f"[agent]Primary gateway async failed ({orb_err}); switching to pay-as-you-go fallback.[/agent]")
+                        return await fb._agenerate(messages, stop=stop, run_manager=run_manager, **kwargs)
+                    raise
 
         raw_url = env.anthropic_base_url or "http://localhost:4981"
         base_url = validate_gateway_url(raw_url)

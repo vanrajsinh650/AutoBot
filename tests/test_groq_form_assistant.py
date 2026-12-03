@@ -149,3 +149,25 @@ async def test_actuator_prefetch_and_validation_audit(tmp_path):
     audit = await act._audit_validation_errors(mock_page)
     assert audit["invalid"] == ["Why this company?"]
     assert audit["missing_required"] == ["Why this company?"]
+
+
+def test_call_groq_json_payg_fallback(monkeypatch):
+    from src.browser.groq_form_assistant import call_groq_json
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_primary")
+    monkeypatch.setenv("GEMINI_API_KEY", "gem_fallback")
+
+    calls = []
+
+    def fake_post(endpoint, api_key, payload, timeout=8.0):
+        calls.append((endpoint, api_key, payload["model"]))
+        if "groq.com" in endpoint:
+            raise RuntimeError("429 Too Many Requests")
+        return {"ok": True, "source": "gemini_fallback"}
+
+    with patch("src.browser.groq_form_assistant._post_openai_compat_json", side_effect=fake_post):
+        out = call_groq_json("Say ok")
+        assert out == {"ok": True, "source": "gemini_fallback"}
+        assert len(calls) == 2
+        assert "groq.com" in calls[0][0]
+        assert "generativelanguage.googleapis.com" in calls[1][0]

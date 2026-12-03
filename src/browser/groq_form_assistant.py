@@ -27,52 +27,112 @@ DEFAULT_GROQ_BASE_URL = os.environ.get("GROQ_BASE_URL", "https://api.groq.com/op
 DEFAULT_GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
 
 
-def call_groq_json(prompt: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
-    """Execute a structured JSON prompt against Groq's high-speed inference engine."""
-    api_key = os.environ.get("GROQ_API_KEY", "")
-    if not api_key:
+def _get_env_secret(var_name: str) -> str:
+    val = os.environ.get(var_name, "").strip()
+    if not val:
         try:
             from dotenv import load_dotenv
             load_dotenv()
-            api_key = os.environ.get("GROQ_API_KEY", "")
+            val = os.environ.get(var_name, "").strip()
         except Exception:
             pass
+    return val
 
-    if not api_key:
-        return None
 
-    base_url = os.environ.get("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL).rstrip("/")
-    model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+def _post_openai_compat_json(
+    endpoint: str,
+    api_key: str,
+    payload: Dict[str, Any],
+    timeout: float = 8.0,
+) -> Optional[Dict[str, Any]]:
+    """Send an OpenAI-compatible JSON chat completion request over IPv4."""
+    import httpx
 
-    endpoint = f"{base_url}/chat/completions"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 AutoBot/2.0",
     }
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.0,
-        "response_format": {"type": "json_object"},
-    }
+    transport = httpx.HTTPTransport(local_address="0.0.0.0")
+    with httpx.Client(transport=transport, timeout=max(timeout, 8.0)) as client:
+        resp = client.post(endpoint, json=payload, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+        content = data["choices"][0]["message"]["content"].strip()
+        if content.startswith("```"):
+            content = re.sub(r"^```(?:json)?\s*", "", content)
+            content = re.sub(r"\s*```$", "", content)
+        return json.loads(content)
 
-    try:
-        import httpx
-        # Force IPv4 transport so blackholed IPv6 routes don't burn full connect timeouts
-        transport = httpx.HTTPTransport(local_address="0.0.0.0")
-        with httpx.Client(transport=transport, timeout=max(timeout, 8.0)) as client:
-            resp = client.post(endpoint, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"].strip()
-            if content.startswith("```"):
-                content = re.sub(r"^```(?:json)?\s*", "", content)
-                content = re.sub(r"\s*```$", "", content)
-            return json.loads(content)
-    except Exception as ex:
-        logger.debug(f"[groq-form-assistant] Groq API call failed: {ex}")
-        return None
+
+def _iter_fallback_providers(vision: bool = False) -> List[tuple[str, str, str]]:
+    """Return configured pay-as-you-go fallback providers: (endpoint, api_key, model)."""
+    providers: List[tuple[str, str, str]] = []
+    gemini_key = _get_env_secret("GEMINI_API_KEY")
+    if gemini_key:
+        providers.append((
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            gemini_key,
+            os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash"),
+        ))
+    openrouter_key = _get_env_secret("OPENROUTER_API_KEY")
+    if openrouter_key:
+        providers.append((
+            "https://openrouter.ai/api/v1/chat/completions",
+            openrouter_key,
+            os.environ.get("OPENROUTER_FALLBACK_MODEL", "google/gemini-2.5-flash" if vision else "openai/gpt-4o-mini"),
+        ))
+    openai_key = _get_env_secret("OPENAI_API_KEY")
+    if openai_key:
+        providers.append((
+            "https://api.openai.com/v1/chat/completions",
+            openai_key,
+            os.environ.get("OPENAI_FALLBACK_MODEL", "gpt-4o-mini"),
+        ))
+    return providers
+
+
+def call_groq_json(prompt: str, timeout: float = 6.0) -> Optional[Dict[str, Any]]:
+    """Execute a structured JSON prompt via Groq with pay-as-you-go multi-provider fallback."""
+    messages = [{"role": "user", "content": prompt}]
+    api_key = _get_env_secret("GROQ_API_KEY")
+    if api_key:
+        base_url = os.environ.get("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL).rstrip("/")
+        model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL)
+        try:
+            return _post_openai_compat_json(
+                f"{base_url}/chat/completions",
+                api_key,
+                {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=timeout,
+            )
+        except Exception as ex:
+            logger.debug(f"[groq-form-assistant] Primary Groq API call failed: {ex}")
+
+    for fb_endpoint, fb_key, fb_model in _iter_fallback_providers(vision=False):
+        try:
+            res = _post_openai_compat_json(
+                fb_endpoint,
+                fb_key,
+                {
+                    "model": fb_model,
+                    "messages": messages,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=max(timeout, 8.0),
+            )
+            if res is not None:
+                logger.info(f"[groq-form-assistant] Fallback AI provider succeeded ({fb_model})")
+                return res
+        except Exception as fb_ex:
+            logger.debug(f"[groq-form-assistant] Fallback {fb_model} failed: {fb_ex}")
+    return None
 
 
 def _build_learned_rules_context(user_id: int = 1, db_path: Optional[str] = None) -> str:
@@ -808,57 +868,58 @@ def call_groq_vision_json(
     timeout: float = 10.0,
     model: str = "qwen/qwen3.8-27b",
 ) -> Optional[Dict[str, Any]]:
-    """Execute a multimodal vision+JSON prompt against Groq using qwen/qwen3.8-27b."""
+    """Execute a multimodal vision+JSON prompt via Groq (qwen/qwen3.8-27b) with pay-as-you-go fallback."""
     import base64
 
-    api_key = os.environ.get("GROQ_API_KEY", "")
-    if not api_key:
-        try:
-            from dotenv import load_dotenv
-            load_dotenv()
-            api_key = os.environ.get("GROQ_API_KEY", "")
-        except Exception:
-            pass
-    if not api_key or not image_bytes:
+    if not image_bytes:
         return None
-
-    base_url = os.environ.get("GROQ_BASE_URL", DEFAULT_GROQ_BASE_URL).rstrip("/")
-    endpoint = f"{base_url}/chat/completions"
     b64_img = base64.b64encode(image_bytes).decode("ascii")
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 AutoBot/2.0",
-    }
-    payload = {
-        "model": os.environ.get("GROQ_VISION_MODEL", model),
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
-                ],
-            }
-        ],
-        "temperature": 0.0,
-        "response_format": {"type": "json_object"},
-    }
-    try:
-        import httpx
-        transport = httpx.HTTPTransport(local_address="0.0.0.0")
-        with httpx.Client(transport=transport, timeout=max(timeout, 8.0)) as client:
-            resp = client.post(endpoint, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"].strip()
-            if content.startswith("```"):
-                content = re.sub(r"^```(?:json)?\s*", "", content)
-                content = re.sub(r"\s*```$", "", content)
-            return json.loads(content)
-    except Exception as ex:
-        logger.debug(f"[groq-form-assistant] Groq Vision API call failed: {ex}")
-        return None
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+            ],
+        }
+    ]
+    api_key = _get_env_secret("GROQ_API_KEY")
+    if api_key:
+        base_url = _get_env_secret("GROQ_BASE_URL") or DEFAULT_GROQ_BASE_URL
+        try:
+            return _post_openai_compat_json(
+                f"{base_url.rstrip('/')}/chat/completions",
+                api_key,
+                {
+                    "model": os.environ.get("GROQ_VISION_MODEL", model),
+                    "messages": messages,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=max(timeout, 8.0),
+            )
+        except Exception as ex:
+            logger.debug(f"[groq-form-assistant] Groq Vision API call failed: {ex}")
+
+    for fb_endpoint, fb_key, fb_model in _iter_fallback_providers(vision=True):
+        try:
+            res = _post_openai_compat_json(
+                fb_endpoint,
+                fb_key,
+                {
+                    "model": fb_model,
+                    "messages": messages,
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=max(timeout, 10.0),
+            )
+            if res is not None:
+                logger.info(f"[groq-form-assistant] Vision fallback succeeded ({fb_model})")
+                return res
+        except Exception as fb_ex:
+            logger.debug(f"[groq-form-assistant] Vision fallback {fb_model} failed: {fb_ex}")
+    return None
 
 
 async def inspect_form_screenshot_with_groq_vision(
