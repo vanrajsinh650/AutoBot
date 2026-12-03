@@ -14,6 +14,25 @@
 version: "3.9"
 
 services:
+  scraper:
+    profiles: ["tools"]
+    build: ./src/scraping
+    environment:
+      SCRAPING_ORIGINS: "${SCRAPING_ORIGINS:-}"
+      SCRAPING_SESSION_COOKIES: "${SCRAPING_SESSION_COOKIES:-}"
+      CAPTCHA_STRATEGY: "${CAPTCHA_STRATEGY:-auto}"
+      SCRAPING_ORDER: "${SCRAPING_ORDER:-html,job_feed}"
+      TIMEOUT_MS: "${TIMEOUT_MS:-10000}"
+      RATE_LIMIT_PER_MIN: "${RATE_LIMIT_PER_MIN:-6}"
+      MAX_RETRIES: "${MAX_RETRIES:-1}"
+      SCRAPING_CONCURRENCY: "${SCRAPING_CONCURRENCY:-2}"
+      SCRAPING_COOLDOWN_SECONDS: "${SCRAPING_COOLDOWN_SECONDS:-60}"
+      SCRAPING_FAILURE_LIMIT: "${SCRAPING_FAILURE_LIMIT:-3}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      COOKIE_STORE_PATH: /state/sessions
+    volumes:
+      - scraper_state:/state
+    read_only: true
   qdrant:
     image: qdrant/qdrant:latest
     container_name: autobot-qdrant
@@ -27,5 +46,6 @@ services:
     restart: unless-stopped
 
 volumes:
+  scraper_state:
   qdrant_data:
     driver: local

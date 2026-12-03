@@ -39,3 +39,5 @@ aiosqlite>=0.20.0
 
 # ── UI / Logging ────────────────────────────────────────────────
 rich>=13.0.0
+
+-r src/scraping/requirements.txt
