@@ -2,7 +2,6 @@ import json
 
 import httpx
 import pytest
-
 from src.scraping import AutoStrategy, Settings, detect_challenge
 
 

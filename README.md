@@ -236,3 +236,9 @@ Run the offline tests and focused smoke check from the repository root.
 .venv/bin/python -m pytest -q tests/test_authorized_scraping.py
 .venv/bin/python -m pytest -q tests/test_authorized_scraping.py::test_local_smoke
 ```
+
+### Opening a LinkedIn result without signing in
+
+In the dashboard, **Apply Form** opens the public employer destination saved for that posting. **Find public form** checks the employer's public board for a matching vacancy. The separate **LinkedIn** link opens the source post. Easy Apply stays labeled as a LinkedIn application.
+
+Board lookup checks the full job title and compares the location when both listings provide it. Multiple matching requisitions on a board leave the result unresolved. A public ATS may expose a job detail page with its own Apply button. Source-only postings can remain unresolved when the employer has closed the job, uses a different board name, or only accepts LinkedIn applications.
