@@ -2142,7 +2142,7 @@
           ${(j.apply_type === 'Easy Apply' || j.apply_type === 'easy_apply' || j.is_easy_apply === true || (j.source_name || '').toLowerCase().includes('easy apply')) ? `
           <a href="${escapeHtml(j.linkedin_url || (j.stable_id && /^\d+$/.test(String(j.stable_id)) ? `https://www.linkedin.com/jobs/view/${j.stable_id}/` : 'https://www.linkedin.com/jobs/'))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="font-size: 11px; padding: 4px 8px; text-decoration: none; color: #34D399; border-color: rgba(16, 185, 129, 0.45); background: rgba(16, 185, 129, 0.08);" title="Open Easy Apply on LinkedIn">Easy Apply on LinkedIn ↗</a>
           ` : `
-          <a href="${j.application_url && !j.application_url.includes('linkedin.com') && !j.application_url.includes('lnkd.in') ? escapeHtml(j.application_url) : `/api/jobs/${encodeURIComponent(j.stable_id || j.id)}/open-form`}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="font-size: 11px; padding: 4px 8px; text-decoration: none; color: #38BDF8; border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.08);" title="Open direct application form">Apply Form ↗</a>
+          <a href="/api/jobs/${encodeURIComponent(j.stable_id || j.id)}/open-form" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="font-size: 11px; padding: 4px 8px; text-decoration: none; color: #38BDF8; border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.08);" title="Open direct application form">Apply Form ↗</a>
           <a href="${escapeHtml(j.linkedin_url || (j.stable_id && /^\d+$/.test(String(j.stable_id)) ? `https://www.linkedin.com/jobs/view/${j.stable_id}/` : 'https://www.linkedin.com/jobs/'))}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary" style="font-size: 11px; padding: 4px 8px; text-decoration: none; color: #70B5F9;" title="View original job post on LinkedIn">LinkedIn ↗</a>
           `}
         </div>
@@ -2928,12 +2928,11 @@
     const isEasy = (
       job.apply_type === 'Easy Apply' ||
       job.is_easy_apply === true ||
-      job.platform_category === 'linkedin' ||
       (job.platform || '').toLowerCase().includes('easy apply')
     );
     const badgeHtml = getPlatformBadgeHtml(job.platform, job.platform_category, isEasy);
     const rawApplyUrl = job.apply_url || job.source_url || "#";
-    const openFormHref = `/api/jobs/${encodeURIComponent(stableId)}/open-form`;
+    const openFormHref = job.public_form_url || `/api/jobs/${encodeURIComponent(stableId)}/open-form`;
     const isFromLinkedIn = Boolean(
       isEasy ||
       job.platform_category === 'linkedin' ||
@@ -3032,8 +3031,8 @@
             <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.46 8.76a1.64 1.64 0 1 0 0-3.28 1.64 1.64 0 0 0 0 3.28m1.4 9.74v-8.37H5.06v8.37z"/></svg>
             Easy Apply on LinkedIn ↗
           </a>` : `
-          <a href="${escapeHtml(openFormHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="flex: 1; min-width: 82px; padding: 7px 8px; font-size: 11.5px; display: flex; align-items: center; justify-content: center; gap: 4px; text-decoration: none; color: #38BDF8; border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.08);" title="Open verified direct ATS application form">
-            Apply Form ↗
+          <a href="${escapeHtml(openFormHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="flex: 1; min-width: 82px; padding: 7px 8px; font-size: 11.5px; display: flex; align-items: center; justify-content: center; gap: 4px; text-decoration: none; color: #38BDF8; border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.08);" title="Open the public employer application">
+            ${job.public_form_url ? "Apply Form ↗" : "Find public form ↗"}
           </a>
           ${linkedinUrl ? `
           <a href="${escapeHtml(linkedinUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="flex: 1; min-width: 78px; padding: 7px 8px; font-size: 11.5px; display: flex; align-items: center; justify-content: center; gap: 4px; text-decoration: none; color: #70B5F9; border-color: rgba(10, 102, 194, 0.4);" title="View original job post on LinkedIn">
@@ -3308,7 +3307,6 @@
     const isEasy = (
       job.apply_type === 'Easy Apply' ||
       job.is_easy_apply === true ||
-      job.platform_category === 'linkedin' ||
       (job.platform || '').toLowerCase().includes('easy apply')
     );
 
@@ -3341,8 +3339,8 @@
         modalApply.style.borderColor = "rgba(16, 185, 129, 0.45)";
         modalApply.style.background = "rgba(16, 185, 129, 0.08)";
       } else {
-        modalApply.href = `/api/jobs/${encodeURIComponent(stableId)}/open-form`;
-        modalApply.innerHTML = `<span>Apply Form ↗</span>`;
+        modalApply.href = job.public_form_url || `/api/jobs/${encodeURIComponent(stableId)}/open-form`;
+        modalApply.innerHTML = `<span>${job.public_form_url ? "Apply Form ↗" : "Find public form ↗"}</span>`;
         modalApply.style.color = "#38BDF8";
         modalApply.style.borderColor = "rgba(56, 189, 248, 0.45)";
         modalApply.style.background = "rgba(56, 189, 248, 0.08)";
@@ -3769,7 +3767,7 @@
           const platformBadge = getPlatformBadgeHtml(job.platform, job.platform_category);
           const stableId = job.stable_id || job.id;
           const rawApplyUrl = job.apply_url || job.source_url || "#";
-          const openFormHref = `/api/jobs/${encodeURIComponent(stableId)}/open-form`;
+          const openFormHref = job.public_form_url || `/api/jobs/${encodeURIComponent(stableId)}/open-form`;
           const linkedinDigits = (String(stableId).match(/\d{6,15}/) || String(job.id || '').match(/\d{6,15}/) || [])[0];
           const linkedinUrl = job.linkedin_url || (linkedinDigits ? `https://www.linkedin.com/jobs/view/${linkedinDigits}/` : '');
 
@@ -3787,7 +3785,7 @@
               </div>
               <div class="portal-actions">
                 <a href="${escapeHtml(openFormHref)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-xs" style="text-decoration: none; color: #38BDF8; border-color: rgba(56, 189, 248, 0.4);" title="Open direct application form">
-                  <span>Apply Form ↗</span>
+                  <span>${job.public_form_url ? "Apply Form ↗" : "Find public form ↗"}</span>
                 </a>
                 ${linkedinUrl ? `
                 <a href="${escapeHtml(linkedinUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-xs" style="text-decoration: none; color: #70B5F9; border-color: rgba(10, 102, 194, 0.4); display: inline-flex; align-items: center; gap: 3px;" title="View original job post on LinkedIn">

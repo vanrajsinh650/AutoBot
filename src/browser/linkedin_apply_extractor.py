@@ -10,9 +10,10 @@ import asyncio
 from html import unescape
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import urllib.parse
 
+from bs4 import BeautifulSoup
 from playwright.async_api import ElementHandle, Page
 from src.utils.logger import logger
 
@@ -42,8 +43,10 @@ def decode_linkedin_apply_url(raw_url: str) -> Optional[str]:
         if param in qs and qs[param]:
             val = qs[param][0]
             # Handle possible multiple levels of URL encoding
-            decoded = urllib.parse.unquote(val)
-            if "%" in decoded:
+            decoded = val
+            if not decoded.startswith(("http://", "https://")):
+                decoded = urllib.parse.unquote(decoded)
+            if not decoded.startswith(("http://", "https://")) and "%" in decoded:
                 decoded = urllib.parse.unquote(decoded)
             decoded = unescape(decoded).replace("\\/", "/")
             dec_parsed = urllib.parse.urlparse(decoded)
@@ -122,6 +125,14 @@ def extract_company_apply_url_from_html(html: str) -> Optional[str]:
     if not html or not isinstance(html, str):
         return None
 
+    page = BeautifulSoup(html, "html.parser")
+    pane = page.select_one(".top-card-layout, .jobs-details__main-content") or page
+    for primary in pane.select('[data-tracking-control-name*="apply-link-offsite"], a.apply-button'):
+        for key in ("data-apply-url", "href"):
+            direct = decode_linkedin_apply_url(primary.get(key))
+            if direct:
+                return direct
+
     # 1. Search for companyApplyUrl in embedded Voyager state or JSON models
     voyager_patterns = [
         r'companyApplyUrl["\']?\s*:\s*["\']([^"\']+)["\']',
@@ -160,7 +171,7 @@ def extract_company_apply_url_from_html(html: str) -> Optional[str]:
         for block in json_ld_matches:
             try:
                 data = json.loads(block)
-                if isinstance(data, dict):
+                if isinstance(data, dict) and data.get("@type") == "JobPosting":
                     same_as = data.get("sameAs") or data.get("directApply") or data.get("url")
                     if same_as and isinstance(same_as, str):
                         decoded = decode_linkedin_apply_url(same_as)
@@ -289,7 +300,7 @@ async def inspect_page_apply_nature(page: Page, timeout_ms: int = 8000) -> Tuple
         ):
             try:
                 content = await page.content()
-                if detect_easy_apply_from_html(content):
+                if not extracted_info and detect_easy_apply_from_html(content):
                     return (None, True)
                 from_content = extract_company_apply_url_from_html(content)
                 if from_content:
@@ -376,7 +387,7 @@ async def inspect_page_apply_nature(page: Page, timeout_ms: int = 8000) -> Tuple
         # Step 3: Check raw page content as final safety net
         try:
             content = await page.content()
-            if detect_easy_apply_from_html(content):
+            if not extracted_info and detect_easy_apply_from_html(content):
                 return (None, True)
             ext_url = extract_company_apply_url_from_html(content)
             if ext_url:

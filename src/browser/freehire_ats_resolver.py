@@ -11,15 +11,11 @@ Inspired by FreeHire (strelov1/freehire) and PushCV (notnotparas/pushcv-cli):
    unauthenticated LinkedIn job postings and descriptions using serialized regex patterns.
 """
 
-from html import unescape
+import time
 import json
 import re
-from typing import Any, Dict, List, Optional
-import urllib.error
-import urllib.parse
+from typing import List, Optional
 import urllib.request
-
-from src.utils.logger import logger
 
 
 REQUISITION_PATTERNS = [
@@ -57,17 +53,31 @@ def extract_requisition_ids_from_text(text: str) -> List[str]:
 def _generate_company_slugs(company: str) -> List[str]:
     """Derive common ATS board slugs from company name."""
     clean = re.sub(r"[^\w\s\-]", "", (company or "").lower()).strip()
-    stopwords = ("inc", "llc", "ltd", "limited", "corp", "corporation", "company", "technologies", "solutions", "group", "pvt", "llp", "gmbh", "co")
+    stopwords = (
+        "inc",
+        "llc",
+        "ltd",
+        "limited",
+        "corp",
+        "corporation",
+        "company",
+        "technologies",
+        "solutions",
+        "group",
+        "pvt",
+        "llp",
+        "gmbh",
+        "co",
+    )
     words = [w for w in clean.split() if w not in stopwords]
     if not words:
         words = clean.split()
 
     slugs = []
     if words:
-        slugs.append("".join(words))          # routemobile
-        slugs.append("-".join(words))         # route-mobile
-        slugs.append(words[0])                # stripe / figma
-    
+        slugs.append("".join(words))  # routemobile
+        slugs.append("-".join(words))  # route-mobile
+
     # Return unique non-empty slugs
     unique = []
     for s in slugs:
@@ -77,136 +87,114 @@ def _generate_company_slugs(company: str) -> List[str]:
     return unique
 
 
-def lookup_greenhouse_api(company_slug: str, target_title: str, timeout: float = 3.0) -> Optional[str]:
-    """
-    Query Greenhouse's public board API (boards-api.greenhouse.io).
-    Returns absolute job application URL if title matches.
-    """
+def _lookup(url, field, title_key, target_title, url_for, timeout, location):
+    """A partial title or multiple same-title requisitions is inconclusive."""
     try:
-        url = f"https://boards-api.greenhouse.io/v1/boards/{company_slug}/jobs"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AutoBot/2.0)"})
+        req = urllib.request.Request(url, headers={"User-Agent": "AutoBot/2.0"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            jobs = data.get("jobs", [])
-            target_norm = target_title.lower()
-            for j in jobs:
-                j_title = (j.get("title") or "").lower()
-                # Substring or token overlap match
-                if target_norm in j_title or j_title in target_norm:
-                    return j.get("absolute_url")
-                # Check significant words match
-                t_words = [w for w in target_norm.split() if len(w) > 2]
-                if t_words and all(w in j_title for w in t_words[:2]):
-                    return j.get("absolute_url")
-    except Exception:
-        pass
-    return None
+            payload = resp.read(4 * 1024 * 1024 + 1)
+        if len(payload) > 4 * 1024 * 1024:
+            return None
+        data = json.loads(payload)
+        rows = data.get(field, []) if field else data
+        title = " ".join(target_title.casefold().split())
+        if not title or not isinstance(rows, list):
+            return None
+        matches = [
+            row
+            for row in rows
+            if isinstance(row, dict)
+            and " ".join(str(row.get(title_key) or "").casefold().split()) == title
+        ]
+        if location:
+            city = location.partition(",")[0].strip().casefold()
 
+            def posting_city(row):
+                place = row.get("location") or (row.get("categories") or {}).get(
+                    "location"
+                )
+                if isinstance(place, dict):
+                    place = place.get("city") or place.get("name")
+                return str(place or "").partition(",")[0].strip().casefold()
 
-def lookup_lever_api(company_slug: str, target_title: str, timeout: float = 3.0) -> Optional[str]:
-    """
-    Query Lever's public postings API (api.lever.co).
-    Returns hosted application URL if title matches.
-    """
-    try:
-        url = f"https://api.lever.co/v0/postings/{company_slug}?mode=json"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AutoBot/2.0)"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            if isinstance(data, list):
-                target_norm = target_title.lower()
-                for j in data:
-                    j_title = (j.get("text") or "").lower()
-                    if target_norm in j_title or j_title in target_norm:
-                        return j.get("hostedUrl")
-                    t_words = [w for w in target_norm.split() if len(w) > 2]
-                    if t_words and all(w in j_title for w in t_words[:2]):
-                        return j.get("hostedUrl")
-    except Exception:
-        pass
-    return None
-
-
-def lookup_ashby_api(company_slug: str, target_title: str, timeout: float = 3.0) -> Optional[str]:
-    """
-    Query Ashby's public job board API (api.ashbyhq.com).
-    Returns direct job application URL if title matches.
-    """
-    try:
-        url = f"https://api.ashbyhq.com/posting-api/job-board/{company_slug}"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AutoBot/2.0)"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            jobs = data.get("jobs", [])
-            target_norm = target_title.lower()
-            for j in jobs:
-                j_title = (j.get("title") or "").lower()
-                if target_norm in j_title or j_title in target_norm:
-                    return j.get("jobUrl")
-                t_words = [w for w in target_norm.split() if len(w) > 2]
-                if t_words and all(w in j_title for w in t_words[:2]):
-                    return j.get("jobUrl")
-    except Exception:
-        pass
-    return None
-
-
-def lookup_smartrecruiters_api(company_slug: str, target_title: str, timeout: float = 3.0) -> Optional[str]:
-    """
-    Query SmartRecruiters public postings API (api.smartrecruiters.com).
-    Returns direct job posting URL if title matches.
-    """
-    try:
-        url = f"https://api.smartrecruiters.com/v1/companies/{company_slug}/postings"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (AutoBot/2.0)"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            items = data.get("content", [])
-            target_norm = target_title.lower()
-            for j in items:
-                j_title = (j.get("name") or "").lower()
-                if target_norm in j_title or j_title in target_norm:
-                    jid = j.get("id")
-                    if jid:
-                        return f"https://jobs.smartrecruiters.com/{company_slug}/{jid}"
-    except Exception:
-        pass
-    return None
-
-
-def resolve_freehire_ats_url(company: str, target_title: str) -> Optional[str]:
-    """
-    Execute FreeHire direct ATS discovery across public Greenhouse, Lever, Ashby,
-    and SmartRecruiters REST APIs.
-    Returns 100% verified direct ATS application URL if found, or None.
-    """
-    if not company or not target_title:
+            matches = [row for row in matches if posting_city(row) in ("", city)]
+        return url_for(matches[0]) if len(matches) == 1 else None
+    except (OSError, ValueError, TypeError, AttributeError):
         return None
 
-    slugs = _generate_company_slugs(company)
-    for slug in slugs:
-        # 1. Greenhouse
-        gh_url = lookup_greenhouse_api(slug, target_title)
-        if gh_url:
-            logger.info(f"[freehire]🎯 Resolved via Greenhouse Public API: {gh_url}")
-            return gh_url
 
-        # 2. Lever
-        lev_url = lookup_lever_api(slug, target_title)
-        if lev_url:
-            logger.info(f"[freehire]🎯 Resolved via Lever Public API: {lev_url}")
-            return lev_url
+def lookup_greenhouse_api(company_slug, target_title, timeout=3.0, location=None):
+    return _lookup(
+        f"https://boards-api.greenhouse.io/v1/boards/{company_slug}/jobs",
+        "jobs",
+        "title",
+        target_title,
+        lambda row: row.get("absolute_url"),
+        timeout,
+        location,
+    )
 
-        # 3. Ashby
-        ash_url = lookup_ashby_api(slug, target_title)
-        if ash_url:
-            logger.info(f"[freehire]🎯 Resolved via Ashby Public API: {ash_url}")
-            return ash_url
 
-        # 4. SmartRecruiters
-        sr_url = lookup_smartrecruiters_api(slug, target_title)
-        if sr_url:
-            logger.info(f"[freehire]🎯 Resolved via SmartRecruiters Public API: {sr_url}")
-            return sr_url
+def lookup_lever_api(company_slug, target_title, timeout=3.0, location=None):
+    return _lookup(
+        f"https://api.lever.co/v0/postings/{company_slug}?mode=json",
+        None,
+        "text",
+        target_title,
+        lambda row: row.get("applyUrl") or row.get("hostedUrl"),
+        timeout,
+        location,
+    )
 
+
+def lookup_ashby_api(company_slug, target_title, timeout=3.0, location=None):
+    return _lookup(
+        f"https://api.ashbyhq.com/posting-api/job-board/{company_slug}",
+        "jobs",
+        "title",
+        target_title,
+        lambda row: row.get("applyUrl") or row.get("jobUrl"),
+        timeout,
+        location,
+    )
+
+
+def lookup_smartrecruiters_api(company_slug, target_title, timeout=3.0, location=None):
+    return _lookup(
+        f"https://api.smartrecruiters.com/v1/companies/{company_slug}/postings",
+        "content",
+        "name",
+        target_title,
+        lambda row: (
+            f"https://jobs.smartrecruiters.com/{company_slug}/{row['id']}"
+            if row.get("id")
+            else None
+        ),
+        timeout,
+        location,
+    )
+
+
+def resolve_freehire_ats_url(
+    company: str, target_title: str, location=None
+) -> Optional[str]:
+    """Search public employer boards within a shared lookup budget."""
+    if not company or not target_title:
+        return None
+    deadline = time.monotonic() + 10
+    for slug in _generate_company_slugs(company):
+        for lookup in (
+            lookup_greenhouse_api,
+            lookup_lever_api,
+            lookup_ashby_api,
+            lookup_smartrecruiters_api,
+        ):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            url = lookup(
+                slug, target_title, timeout=min(remaining, 2.5), location=location
+            )
+            if url:
+                return url
     return None

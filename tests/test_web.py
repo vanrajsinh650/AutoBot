@@ -653,7 +653,10 @@ async def test_api_open_job_form_and_resolve_apply_url(client: TestClient, monke
     assert resp_ds.status == 302
     assert "3ds.com/careers/jobs/multibody-dynamics-testing-engineer-550607" in resp_ds.headers.get("Location")
 
-    # 5. Test automatic healing of broken Workday roots & generic splash pages
+    # Keep the regression independent of live employer sites.
+    monkeypatch.setattr("src.browser.career_page_equalizer.resolve_career_hub_requisition_offline", lambda **kwargs: None)
+    # A generic board root is unresolved when no public posting matches.
+    monkeypatch.setattr("src.browser.freehire_ats_resolver.resolve_freehire_ats_url", lambda *args, **kwargs: None)
     save_scraped_job(
         title="Instrumentation & Control Engineer",
         company="Cyient",
@@ -668,12 +671,10 @@ async def test_api_open_job_form_and_resolve_apply_url(client: TestClient, monke
         db_path=str(db_file),
     )
     resp_cy = await client.get("/api/jobs/cyient_broken_root/open-form", allow_redirects=False)
-    assert resp_cy.status == 302
-    loc_cy = resp_cy.headers.get("Location")
-    assert "community.workday.com/maintenance-page" not in loc_cy
-    assert "google.com/search" not in loc_cy
+    assert resp_cy.status == 404
+    assert "Location" not in resp_cy.headers
 
-    # 6. Test direct preservation of authentic URLs
+    # A URL known to describe a different role must also remain unresolved.
     save_scraped_job(
         title="C#,.Net developer",
         company="Dassault Systèmes",
@@ -688,9 +689,8 @@ async def test_api_open_job_form_and_resolve_apply_url(client: TestClient, monke
         db_path=str(db_file),
     )
     resp_mm = await client.get("/api/jobs/dassault_mismatched/open-form", allow_redirects=False)
-    assert resp_mm.status == 302
-    loc_mm = resp_mm.headers.get("Location")
-    assert "google.com/search" not in loc_mm
+    assert resp_mm.status == 404
+    assert "Location" not in resp_mm.headers
 
 
 

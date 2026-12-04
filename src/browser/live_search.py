@@ -174,10 +174,10 @@ async def run_direct_chrome_search(
                                 location=getattr(job, "location", "") or search_location or "",
                                 auto_discover=True,
                             ),
-                            timeout=4.5,
+                            timeout=12,
                         )
                         if resolved_ats and resolved_ats != final_apply_url and not any(li in resolved_ats.lower() for li in ("linkedin.com", "lnkd.in")):
-                            is_val, reason = is_valid_direct_ats_url(resolved_ats, title=job.title, company=job.company)
+                            is_val, reason = is_valid_direct_ats_url(resolved_ats, title=job.title)
                             if is_val:
                                 final_apply_url = resolved_ats
                                 logger.info(f"[{worker_tag}] 🎯 Resolved direct ATS apply portal for '{job.title}' @ '{job.company}': {final_apply_url}")

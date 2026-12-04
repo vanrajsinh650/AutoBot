@@ -201,22 +201,52 @@ KNOWN_EXACT_REQUISITIONS: Dict[str, str] = {
 
 
 def sanitize_ats_url(url: str) -> str:
-    """
-    Sanitize and enforce strict ATS portal integrity:
-    1. Workday (myworkdayjobs.com): Strip ?q=, &q= or /External?q= which triggers
-       Workday anti-bot filters and redirects to community.workday.com/maintenance-page.
-    2. Remove accidental double slashes or trailing query artifacts.
-    """
+    """Preserve the employer's board path and encoded requisition parameters."""
     if not url or not isinstance(url, str):
         return ""
-    clean = url.strip()
-    if "myworkdayjobs.com" in clean.lower():
-        clean = re.sub(r"[?&]q=[^&#]*", "", clean)
-        clean = re.sub(r"/External\b", "", clean)
-        clean = clean.replace("?&", "?").replace("&&", "&")
-        if clean.endswith("?") or clean.endswith("&"):
-            clean = clean[:-1]
-    return clean
+    return url.strip()
+
+
+def public_form_url(url, title=""):
+    """Accept a posting-specific HTTP destination, including encoded public apply links."""
+    try:
+        decoded = decode_linkedin_apply_url(url) or ""
+        parts = urllib.parse.urlsplit(decoded)
+        if not parts.hostname or parts.username or parts.password or "\\" in decoded:
+            return None
+        valid, _ = is_valid_direct_ats_url(decoded, title=title)
+        if not valid:
+            return None
+        path = parts.path.lower()
+        if re.search(r"/(?:login|signin|sign-in|authwall|register)(?:/|$)", path):
+            return None
+        segments = [s for s in path.split("/") if s]
+        host = parts.hostname.lower()
+        if host in {"jobs.lever.co", "jobs.ashbyhq.com", "jobs.smartrecruiters.com"}:
+            specific = len(segments) >= 2
+        else:
+            specific = (re.search(r"/(?:jobs?|jobdetails?|jobdetail|postings?|vacancies|requisition|apply)/[^/]+", path)
+                        or re.search(r"/[^/]*(?:[0-9]{3,}|vacancies\.)", path)
+                        or any(key.lower() in {"gh_jid", "jobid", "requisitionid", "opportunityid"}
+                               for key in urllib.parse.parse_qs(parts.query))
+                        or re.search(r"/job/[^/]+", parts.fragment))
+        return decoded if specific else None
+    except (ValueError, TypeError):
+        return None
+
+
+def known_linkedin_form(source_url, title):
+    try:
+        source = urllib.parse.urlsplit(source_url or "")
+    except ValueError:
+        return None
+    host = source.hostname or ""
+    if host != "linkedin.com" and not host.endswith(".linkedin.com"):
+        return None
+    match = re.fullmatch(r"/jobs/view/(?:[^/?#]+-)?(\d+)/?", source.path)
+    if match:
+        return public_form_url(KNOWN_EXACT_REQUISITIONS.get(match[1]), title)
+    return None
 
 
 def is_valid_direct_ats_url(
@@ -243,10 +273,11 @@ def is_valid_direct_ats_url(
         return False, "Not HTTP(S)"
     clean_lower = clean.lower()
 
-    if any(li in clean_lower for li in ("linkedin.com", "lnkd.in")):
+    host = (urllib.parse.urlsplit(clean).hostname or "").lower()
+    if any(host == li or host.endswith("." + li) for li in ("linkedin.com", "lnkd.in")):
         return False, "LinkedIn URL"
 
-    if any(agg in clean_lower for agg in EXCLUDED_AGGREGATOR_DOMAINS):
+    if any(host == agg or host.endswith("." + agg) for agg in EXCLUDED_AGGREGATOR_DOMAINS):
         return False, "Aggregator domain"
 
     if "maintenance-page" in clean_lower:
@@ -428,6 +459,19 @@ def resolve_company_direct_apply_url(
     clean_comp = (company or "").strip()
     clean_title = (title or "").strip()
 
+    host = (urllib.parse.urlsplit(clean_url).hostname or "").lower()
+    if any(host == d or host.endswith("." + d) for d in ("linkedin.com", "lnkd.in")):
+        direct = public_form_url(clean_url, clean_title)
+        if direct:
+            return direct
+        mapped = known_linkedin_form(clean_url, clean_title)
+        if mapped:
+            return mapped
+        if auto_discover and clean_comp and clean_title:
+            board = resolve_freehire_ats_url(company=clean_comp, target_title=clean_title, location=location)
+            return public_form_url(board, clean_title) or clean_url
+        return clean_url
+
     # 1. If current_url is already a valid non-LinkedIn direct ATS URL, sanitize & return it
     if clean_url:
         is_valid, _ = is_valid_direct_ats_url(clean_url, title=clean_title)
@@ -457,7 +501,7 @@ def resolve_company_direct_apply_url(
 
     # 4. FreeHire Direct ATS Engine: Query public Greenhouse, Lever, Ashby, SmartRecruiters REST APIs
     if auto_discover and clean_comp and clean_title:
-        freehire_url = resolve_freehire_ats_url(company=clean_comp, target_title=clean_title)
+        freehire_url = resolve_freehire_ats_url(company=clean_comp, target_title=clean_title, location=location)
         if freehire_url:
             is_val, _ = is_valid_direct_ats_url(freehire_url, title=clean_title)
             if is_val:

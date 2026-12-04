@@ -2181,405 +2181,73 @@ def sanitize_redirect_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, fragment))
 
 
-async def open_job_form_handler(request: web.Request) -> web.Response:
-    """
-    Directly opens the company's real external application form (e.g. Workday, iCIMS, Greenhouse)
-    behind a LinkedIn job posting. Resolves outbound redirects on the fly and returns an HTTP 302
-    Redirect so that clicking 'Open Form ↗' in the browser takes the user directly to the ATS form.
-    """
-    job_id = request.match_info.get("id") or request.query.get("id") or request.query.get("job_id") or request.query.get("url")
-    if not job_id:
-        return web.json_response({"error": "Missing job identifier"}, status=400)
+async def _public_job_form(request):
+    from src.browser.company_careers_resolver import known_linkedin_form, public_form_url
+    from src.browser.freehire_ats_resolver import resolve_freehire_ats_url
 
-    user_id = get_current_user_id(request) or 1
+    identifier = request.match_info.get("id") or request.query.get("job_id")
+    user_id = get_current_user_id(request)
     init_db()
-
-    target_url = None
-    title = ""
-    company = ""
-    stable_identifier = str(job_id).strip()
-    digits = re.search(r"(\d{6,15})", stable_identifier)
-    extracted_id = digits.group(1) if digits else ""
-
-    with get_db_connection() as conn:
-        if extracted_id:
-            row = conn.execute(
-                """
-                SELECT j.id, j.stable_id, j.title, j.company, j.application_url, j.raw_data, j.source_name, a.url as app_url, a.apply_type as app_apply_type
-                FROM jobs j
-                LEFT JOIN applications a ON (j.stable_id = a.job_id OR CAST(j.id AS TEXT) = a.job_id) AND (a.user_id = ? OR a.user_id = 1)
-                WHERE j.stable_id = ? OR CAST(j.id AS TEXT) = ? OR j.stable_id = ? OR j.application_url LIKE ?
-                ORDER BY CASE WHEN a.user_id = ? THEN 0 ELSE 1 END
-                LIMIT 1
-                """,
-                (user_id, stable_identifier, stable_identifier, extracted_id, f"%{extracted_id}%", user_id),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """
-                SELECT j.id, j.stable_id, j.title, j.company, j.application_url, j.raw_data, j.source_name, a.url as app_url, a.apply_type as app_apply_type
-                FROM jobs j
-                LEFT JOIN applications a ON (j.stable_id = a.job_id OR CAST(j.id AS TEXT) = a.job_id) AND (a.user_id = ? OR a.user_id = 1)
-                WHERE j.stable_id = ? OR CAST(j.id AS TEXT) = ?
-                ORDER BY CASE WHEN a.user_id = ? THEN 0 ELSE 1 END
-                LIMIT 1
-                """,
-                (user_id, stable_identifier, stable_identifier, user_id),
-            ).fetchone()
-
-        if row:
-            r_dict = dict(row)
-            target_url = r_dict.get("application_url") or r_dict.get("app_url") or ""
-            stable_identifier = r_dict.get("stable_id") or str(r_dict.get("id"))
-            title = r_dict.get("title") or ""
-            company = r_dict.get("company") or ""
-
-            raw_obj = {}
-            try:
-                if r_dict.get("raw_data"):
-                    raw_obj = json.loads(r_dict["raw_data"])
-            except Exception:
-                raw_obj = {}
-
-            is_easy = bool(
-                raw_obj.get("is_easy_apply") is True
-                or raw_obj.get("apply_type") in ("Easy Apply", "easy_apply")
-                or r_dict.get("app_apply_type") == "easy_apply"
-                or "easy apply" in str(raw_obj.get("platform", "")).lower()
-                or "easy apply" in (r_dict.get("source_name") or "").lower()
-            )
-            if is_easy:
-                canonical_linkedin = f"https://www.linkedin.com/jobs/view/{extracted_id}/" if extracted_id else (target_url or "https://www.linkedin.com/jobs/")
-                raise web.HTTPFound(location=canonical_linkedin)
-
-    from src.browser.linkedin_apply_extractor import (
-        decode_linkedin_apply_url,
-        extract_company_apply_url_from_html,
-    )
-    from src.browser.company_careers_resolver import (
-        resolve_company_direct_apply_url,
-        sanitize_ats_url,
-        is_valid_direct_ats_url,
-        get_google_jobs_apply_url,
-    )
-
-    # If not found in DB, check if job_id or URL has known mapping or direct URL
-    if not target_url:
-        if stable_identifier.startswith("http"):
-            resolved = resolve_company_direct_apply_url(
-                title="",
-                company="",
-                current_url=stable_identifier,
-                auto_discover=True,
-            )
-            if resolved and resolved != stable_identifier:
-                raise web.HTTPFound(location=sanitize_redirect_url(sanitize_ats_url(resolved)))
-        return web.json_response({"error": f"Job {job_id} not found"}, status=404)
-
-    # 1. If URL is already a strictly verified direct ATS URL, redirect immediately!
-    is_valid, _ = is_valid_direct_ats_url(target_url, title=title)
-    if is_valid:
-        clean_target = sanitize_ats_url(target_url)
-        raise web.HTTPFound(location=sanitize_redirect_url(clean_target))
-
-    # 2. Check if the URL has encoded target parameter
-    decoded = decode_linkedin_apply_url(target_url)
-    if decoded:
-        dec_valid, _ = is_valid_direct_ats_url(decoded, title=title)
-        if dec_valid:
-            clean_decoded = sanitize_ats_url(decoded)
-            with get_db_connection() as conn:
-                conn.execute(
-                    "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                    (clean_decoded, stable_identifier, stable_identifier),
-                )
-                conn.execute(
-                    "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                    (clean_decoded, stable_identifier, stable_identifier),
-                )
-                conn.commit()
-            raise web.HTTPFound(location=sanitize_redirect_url(clean_decoded))
-
-    # 2.5 Requisition Equalizer: If target_url is a generic /careers/ hub, equalize to exact requisition
-    from src.browser.career_page_equalizer import is_generic_career_hub_url, resolve_career_hub_requisition_offline
-    if target_url and is_generic_career_hub_url(target_url) and title:
-        try:
-            equalized_req = await asyncio.wait_for(
-                asyncio.to_thread(
-                    resolve_career_hub_requisition_offline,
-                    hub_url=target_url,
-                    target_title=title,
-                    company=company,
-                ),
-                timeout=5.0,
-            )
-            if equalized_req:
-                clean_eq = sanitize_ats_url(equalized_req)
-                with get_db_connection() as conn:
-                    conn.execute(
-                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_eq, stable_identifier, stable_identifier),
-                    )
-                    conn.execute(
-                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_eq, stable_identifier, stable_identifier),
-                    )
-                    conn.commit()
-                raise web.HTTPFound(location=sanitize_redirect_url(clean_eq))
-        except web.HTTPFound:
-            raise
-        except Exception as eq_err:
-            logger.debug(f"[web]Career hub offline equalization skipped: {eq_err}")
-
-    # 3. Resolve direct company application ATS career portal off the event loop (bounded latency)
-    try:
-        resolved_ats_url = await asyncio.wait_for(
-            asyncio.to_thread(
-                resolve_company_direct_apply_url,
-                title=title,
-                company=company,
-                current_url=target_url,
-                auto_discover=True,
-            ),
-            timeout=6.0,
-        )
-    except Exception:
-        resolved_ats_url = None
-    if resolved_ats_url and resolved_ats_url != target_url:
-        is_val, _ = is_valid_direct_ats_url(resolved_ats_url, title=title)
-        if is_val:
-            clean_ats = sanitize_ats_url(resolved_ats_url)
-            with get_db_connection() as conn:
-                conn.execute(
-                    "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                    (clean_ats, stable_identifier, stable_identifier),
-                )
-                conn.execute(
-                    "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                    (clean_ats, stable_identifier, stable_identifier),
-                )
-                conn.commit()
-            raise web.HTTPFound(location=sanitize_redirect_url(clean_ats))
-
-    # 4. If target_url is a LinkedIn URL, attempt fast non-blocking extraction from HTML
-    if any(li in target_url.lower() for li in ("linkedin.com", "lnkd.in")):
-        try:
-            def _fetch_html_sync(u: str) -> str:
-                import urllib.request
-                req = urllib.request.Request(
-                    u,
-                    headers={
-                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-                        "Accept-Language": "en-US,en;q=0.9",
-                    },
-                )
-                with urllib.request.urlopen(req, timeout=3.5) as resp:
-                    return resp.read().decode("utf-8", errors="ignore")
-
-            html = await asyncio.wait_for(asyncio.to_thread(_fetch_html_sync, target_url), timeout=4.5)
-            extracted = extract_company_apply_url_from_html(html)
-            if extracted and not any(li in extracted.lower() for li in ("linkedin.com", "lnkd.in")):
-                clean_ext = sanitize_ats_url(extracted)
-                with get_db_connection() as conn:
-                    conn.execute(
-                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_ext, stable_identifier, stable_identifier),
-                    )
-                    conn.execute(
-                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_ext, stable_identifier, stable_identifier),
-                    )
-                    conn.commit()
-                raise web.HTTPFound(location=sanitize_redirect_url(clean_ext))
-        except web.HTTPFound:
-            raise
-        except Exception as ex:
-            logger.debug(f"Fast HTTP extraction failed in open_job_form_handler: {ex}")
-
-    # 5. If target_url is still a LinkedIn URL, run bounded browser extraction (preserve slugged view URL)
-    if any(li in target_url.lower() for li in ("linkedin.com", "lnkd.in")):
-        canonical_linkedin = target_url.split("?")[0] if "/jobs/view/" in target_url else re.sub(r"https?://[a-z]{2,3}\.linkedin\.com", "https://www.linkedin.com", target_url)
-        try:
-            from src.browser.linkedin_apply_extractor import resolve_job_direct_ats_url
-            direct_ats = await asyncio.wait_for(resolve_job_direct_ats_url(canonical_linkedin, timeout_sec=6), timeout=7.5)
-            if direct_ats and not any(li in direct_ats.lower() for li in ("linkedin.com", "lnkd.in")):
-                clean_ats = sanitize_ats_url(direct_ats)
-                with get_db_connection() as conn:
-                    conn.execute(
-                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_ats, stable_identifier, stable_identifier),
-                    )
-                    conn.execute(
-                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_ats, stable_identifier, stable_identifier),
-                    )
-                    conn.commit()
-                logger.info(f"[web]🎯 Live resolved direct external ATS apply URL for '{title}' @ '{company}': {clean_ats}")
-                raise web.HTTPFound(location=sanitize_redirect_url(clean_ats))
-        except web.HTTPFound:
-            raise
-        except Exception as ex:
-            logger.warning(f"[web]Live direct apply resolution failed for {target_url}: {ex}")
-
-        # If completely unknown, redirect to public slugged LinkedIn view (never slow-block server)
-        raise web.HTTPFound(location=sanitize_redirect_url(canonical_linkedin))
-
-    # Fallback: Redirect directly to the authentic target_url (never generate synthetic Google search links)
-    raise web.HTTPFound(location=sanitize_redirect_url(target_url))
-
-
-async def resolve_apply_url_handler(request: web.Request) -> web.Response:
-    """
-    API endpoint returning JSON with the resolved direct external apply form URL for a job.
-    """
-    job_id = request.match_info.get("id") or request.query.get("id") or request.query.get("job_id")
-    if not job_id:
-        return web.json_response({"error": "Missing job identifier"}, status=400)
-
-    user_id = get_current_user_id(request) or 1
-    init_db()
-
-    target_url = None
-    title = ""
-    company = ""
-    stable_identifier = str(job_id).strip()
     with get_db_connection() as conn:
         row = conn.execute(
             """
-            SELECT j.id, j.stable_id, j.title, j.company, j.application_url, a.url as app_url
-            FROM jobs j
-            LEFT JOIN applications a ON (j.stable_id = a.job_id OR CAST(j.id AS TEXT) = a.job_id) AND (a.user_id = ? OR a.user_id = 1)
-            WHERE j.stable_id = ? OR CAST(j.id AS TEXT) = ? OR j.application_url LIKE ?
-            ORDER BY CASE WHEN a.user_id = ? THEN 0 ELSE 1 END
-            LIMIT 1
-            """,
-            (user_id, stable_identifier, stable_identifier, f"%{job_id}%", user_id),
+            SELECT j.*, a.url AS tracked_url, a.apply_type AS tracked_type
+              FROM jobs j LEFT JOIN applications a ON a.job_id = j.stable_id AND a.user_id = ?
+             WHERE j.stable_id = ? OR CAST(j.id AS TEXT) = ?
+             ORDER BY (j.stable_id = ?) DESC LIMIT 1
+            """, (user_id, identifier, identifier, identifier)
         ).fetchone()
-
-        if row:
-            r_dict = dict(row)
-            target_url = r_dict.get("application_url") or r_dict.get("app_url") or ""
-            stable_identifier = r_dict.get("stable_id") or str(r_dict.get("id"))
-            title = r_dict.get("title") or ""
-            company = r_dict.get("company") or ""
-
-    from src.browser.linkedin_apply_extractor import (
-        decode_linkedin_apply_url,
-        extract_company_apply_url_from_html,
-    )
-    from src.browser.company_careers_resolver import (
-        resolve_company_direct_apply_url,
-        sanitize_ats_url,
-        is_valid_direct_ats_url,
-    )
-
-    if not target_url:
-        resolved = resolve_company_direct_apply_url(
-            title="",
-            company="",
-            current_url=stable_identifier,
-            auto_discover=True,
-        )
-        if resolved:
-            return web.json_response({"success": True, "apply_url": sanitize_redirect_url(sanitize_ats_url(resolved)), "is_external": True, "resolved": True})
-        return web.json_response({"error": f"Job {job_id} not found"}, status=404)
-
-    is_valid, _ = is_valid_direct_ats_url(target_url, title=title)
-    if is_valid:
-        return web.json_response({"success": True, "apply_url": sanitize_ats_url(target_url), "is_external": True, "resolved": True})
-
-    decoded = decode_linkedin_apply_url(target_url)
-    if decoded:
-        dec_valid, _ = is_valid_direct_ats_url(decoded, title=title)
-        if dec_valid:
-            clean_dec = sanitize_ats_url(decoded)
-            with get_db_connection() as conn:
-                conn.execute(
-                    "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                    (clean_dec, stable_identifier, stable_identifier),
-                )
-                conn.execute(
-                    "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                    (clean_dec, stable_identifier, stable_identifier),
-                )
-                conn.commit()
-            return web.json_response({"success": True, "apply_url": clean_dec, "is_external": True, "resolved": True})
-
-    # Resolve direct company ATS portal
-    resolved_ats = resolve_company_direct_apply_url(
-        title=title,
-        company=company,
-        current_url=target_url,
-        auto_discover=True,
-    )
-    if resolved_ats:
-        clean_ats = sanitize_ats_url(resolved_ats)
-        with get_db_connection() as conn:
-            conn.execute(
-                "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                (clean_ats, stable_identifier, stable_identifier),
-            )
-            conn.execute(
-                "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                (clean_ats, stable_identifier, stable_identifier),
-            )
-            conn.commit()
-        return web.json_response({"success": True, "apply_url": clean_ats, "is_external": True, "resolved": True})
-
-    # Attempt quick extract from HTML
+    if not row:
+        return None, "Job not found."
     try:
-        import urllib.request
-        req = urllib.request.Request(
-            target_url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=3.5) as resp:
-            html = resp.read().decode("utf-8", errors="ignore")
-            extracted = extract_company_apply_url_from_html(html)
-            if extracted and not any(li in extracted.lower() for li in ("linkedin.com", "lnkd.in")):
-                with get_db_connection() as conn:
-                    conn.execute(
-                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                        (extracted, stable_identifier, stable_identifier),
-                    )
-                    conn.execute(
-                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                        (extracted, stable_identifier, stable_identifier),
-                    )
-                    conn.commit()
-                return web.json_response({"success": True, "apply_url": extracted, "is_external": True, "resolved": True})
-    except Exception as ex:
-        logger.debug(f"Quick HTTP direct apply extraction failed for {job_id}: {ex}")
+        raw = json.loads(row["raw_data"] or "{}")
+    except (ValueError, TypeError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    if (raw.get("is_easy_apply") is True or raw.get("apply_type") in ("easy_apply", "Easy Apply")
+            or row["tracked_type"] == "easy_apply" or "easy apply" in row["source_name"].lower()):
+        return None, "This posting uses LinkedIn Easy Apply."
+    for candidate in (raw.get("direct_apply_url"), row["application_url"], row["tracked_url"], raw.get("apply_url")):
+        direct = public_form_url(candidate, row["title"])
+        if direct:
+            return direct, None
 
-    if any(li in str(target_url).lower() for li in ("linkedin.com", "lnkd.in")):
-        match = re.search(r"(\d{6,15})", str(target_url))
-        canonical_linkedin = f"https://www.linkedin.com/jobs/view/{match.group(1)}/" if match else re.sub(r"https?://[a-z]{2,3}\.linkedin\.com", "https://www.linkedin.com", str(target_url))
+    # Resolve legacy source-only rows using the public employer board. This
+    # runs outside the event loop and never navigates a LinkedIn login page.
+    direct = known_linkedin_form(raw.get("source_url") or row["application_url"], row["title"])
+    if not direct:
         try:
-            from src.browser.linkedin_apply_extractor import resolve_job_direct_ats_url
-            direct_ats = await resolve_job_direct_ats_url(canonical_linkedin, timeout_sec=12)
-            if direct_ats and not any(li in direct_ats.lower() for li in ("linkedin.com", "lnkd.in")):
-                clean_ats = sanitize_ats_url(direct_ats)
-                with get_db_connection() as conn:
-                    conn.execute(
-                        "UPDATE jobs SET application_url = ? WHERE stable_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_ats, stable_identifier, stable_identifier),
-                    )
-                    conn.execute(
-                        "UPDATE applications SET url = ? WHERE job_id = ? OR CAST(id AS TEXT) = ?",
-                        (clean_ats, stable_identifier, stable_identifier),
-                    )
-                    conn.commit()
-                return web.json_response({"success": True, "apply_url": clean_ats, "is_external": True, "resolved": True})
-        except Exception as ex:
-            logger.debug(f"Live direct apply resolution failed in resolve_apply_url_handler: {ex}")
+            board = await asyncio.wait_for(
+                asyncio.to_thread(resolve_freehire_ats_url, row["company"], row["title"], row["location"]), 12
+            )
+        except asyncio.TimeoutError:
+            return None, "The public job board lookup timed out."
+        direct = public_form_url(board, row["title"])
+    if not direct:
+        return None, "No public employer application link was found for this posting."
+    with get_db_connection() as conn:
+        changed = conn.execute(
+            "UPDATE jobs SET application_url = ? WHERE id = ? AND application_url IS ?",
+            (direct, row["id"], row["application_url"])
+        )
+        if changed.rowcount:
+            conn.execute("UPDATE applications SET url = ? WHERE job_id = ? AND user_id = ?",
+                         (direct, row["stable_id"], user_id))
+    return direct, None
 
-        return web.json_response({"success": True, "apply_url": canonical_linkedin, "is_external": True, "resolved": False})
 
-    # Fallback to authentic target_url (never generate synthetic Google search links)
-    return web.json_response({"success": True, "apply_url": target_url or "", "is_external": True, "resolved": False})
+async def open_job_form_handler(request: web.Request) -> web.Response:
+    direct, reason = await _public_job_form(request)
+    if direct:
+        raise web.HTTPFound(location=direct)
+    return web.Response(text=reason, status=404)
+
+
+async def resolve_apply_url_handler(request: web.Request) -> web.Response:
+    direct, reason = await _public_job_form(request)
+    return web.json_response({"success": bool(direct), "resolved": bool(direct), "is_external": bool(direct),
+                              "apply_url": direct, "reason": reason}, status=404 if reason == "Job not found." else 200)
 
 
 # ── Self-Learning Q&A Memory & Pending Question Endpoints ─────────

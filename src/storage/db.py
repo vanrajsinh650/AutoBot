@@ -440,6 +440,21 @@ def save_scraped_job(
             final_status = status or "discovered"
 
     with get_db_connection(db_path) as conn:
+        if not is_easy_apply and "linkedin" in source_name.lower():
+            from src.browser.company_careers_resolver import public_form_url
+
+            conn.execute("BEGIN IMMEDIATE")
+            direct = public_form_url(merged_raw.get("direct_apply_url"), clean_title) or public_form_url(clean_url, clean_title)
+            if not direct:
+                previous = conn.execute("SELECT application_url FROM jobs WHERE stable_id = ?", (stable_id,)).fetchone()
+                if previous:
+                    direct = public_form_url(previous["application_url"], clean_title)
+            if direct:
+                clean_url = direct
+                merged_raw["apply_url"] = direct
+                merged_raw["direct_apply_url"] = direct
+            if "linkedin.com" in (apply_url or "").lower():
+                merged_raw.setdefault("source_url", apply_url)
         conn.execute(
             """
             INSERT INTO jobs (
@@ -779,6 +794,14 @@ def get_apply_portals(
         if is_easy:
             final_apply_url = linkedin_url or app_url
 
+        from src.browser.company_careers_resolver import public_form_url
+        direct_form = None if is_easy else next(
+            (url for candidate in (raw.get("direct_apply_url"), app_url, row_dict.get("app_url"))
+             if (url := public_form_url(candidate, title))), None
+        )
+        if is_li_ext:
+            final_apply_url = direct_form
+
         items.append({
             "id": row_dict.get("job_table_id") or row_dict.get("app_id"),
             "stable_id": row_dict.get("stable_id"),
@@ -787,6 +810,7 @@ def get_apply_portals(
             "location": row_dict.get("location") or "Remote",
             "description": row_dict.get("description") or "",
             "apply_url": final_apply_url,
+            "public_form_url": direct_form,
             "linkedin_url": linkedin_url if is_from_linkedin else "",
             "source_name": src_name,
             "platform": "LinkedIn (Easy Apply)" if is_easy else plat_name,
