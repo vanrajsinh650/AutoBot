@@ -143,6 +143,9 @@ draft_type)`. Re-enqueueing the same request returns the existing row
 
 # Both together
 .venv/bin/python -m pytest tests/test_staging_workflow.py tests/test_review_only_launch.py -q
+
+# Live Postgres integration (needs a running Postgres; see section 7)
+bash scripts/run_live_pg_test.sh
 ```
 
 The staging suite covers: route registration only under the staging backend,
@@ -150,7 +153,9 @@ auth-required enqueue, end-to-end enqueue → worker → read-back, idempotency,
 cross-user isolation (two synthetic candidates, server-derived auth), worker
 stop/recovery via lease expiry, bounded retries, a socket guard proving the
 worker never contacts employers, legacy auto-apply routes blocked (409), and
-the normal SQLite flow remaining unchanged.
+the normal SQLite flow remaining unchanged. The live Postgres suite
+(`tests/test_staging_live_postgres.py`) additionally proves the
+Postgres-specific concurrency paths against a real server — see section 7.
 
 ## 6. Load-test recipe (synthetic records, 3–5 req/s burst)
 
@@ -189,16 +194,37 @@ the normal SQLite flow remaining unchanged.
 5. **Scale gradually**: 3–5 req/s → 10 req/s → 25 req/s. Do **not** jump to
    10k/100k stages; those are out of scope for this milestone.
 
-## 7. Unverified in this environment
+## 7. Live Postgres integration (verified)
 
-- **Live Postgres integration** (`docker compose --profile staging` + real
-  `psycopg` connection) could not be run here: Docker, docker-compose, and
-  Postgres are unavailable and `sudo` requires a password. The staging code,
-  migrations, queue, and full HTTP workflow are verified offline against the
-  isolated SQLite test DB; the Postgres-specific SQL paths (`RETURNING`,
-  `FOR UPDATE SKIP LOCKED`, `ON CONFLICT`) are exercised only by code review
-  and dialect-aware unit logic, **not** by a live server. Run section 3 on a
-  Docker-capable machine to close this gap.
+The Postgres-specific concurrency paths are now covered by a live integration
+test, `tests/test_staging_live_postgres.py`, which runs only against a real
+PostgreSQL server and proves what the offline SQLite-simulated suite cannot:
+
+- the connection is genuinely Postgres (`version()`, `pg_type`), not SQLite;
+- two workers cannot both claim the same draft — a deterministic
+  `FOR UPDATE SKIP LOCKED` lock test plus a real two-thread race;
+- a second worker reclaims an expired lease and completes the draft exactly
+  once (one queue row, one result, two attempts — no duplicate).
+
+The tests auto-skip when Postgres is unreachable (so the offline suite stays
+green) and refuse non-loopback hosts unless `AUTOBOT_PG_LIVE_ALLOW_REMOTE=1`.
+
+Run them against the section 3 container, or any Postgres via `AUTOBOT_PG_*`:
+
+```bash
+# Easiest: the helper manages a disposable user-space PostgreSQL
+# (no Docker, no sudo) and runs the live tests:
+bash scripts/run_live_pg_test.sh
+
+# Or against the docker compose staging Postgres (credentials from .env):
+docker compose --profile staging up -d
+AUTOBOT_PG_HOST=127.0.0.1 AUTOBOT_PG_PORT=55432 \
+AUTOBOT_PG_DB=autobot_staging AUTOBOT_PG_USER=autobot_staging \
+AUTOBOT_PG_PASSWORD=<matches the container> \
+  .venv/bin/python -m pytest tests/test_staging_live_postgres.py -v
+```
+
+Verified passing against PostgreSQL 16.16.
 
 ## 8. Next steps (out of scope for this milestone)
 
