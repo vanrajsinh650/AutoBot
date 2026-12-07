@@ -17,7 +17,6 @@ from src.storage.db import (
     get_candidate_profile,
     get_db_connection,
     get_db_path,
-    get_job_preferences,
     init_db,
 )
 from src.utils.llm_factory import get_llm
@@ -37,7 +36,11 @@ class ApplicationPreparationService:
         if self._llm is not None:
             return self._llm
         import os
-        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("AUTOBOT_OFFLINE") == "1":
+        if (
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("AUTOBOT_OFFLINE") == "1"
+            or os.environ.get("AUTOBOT_ENABLE_DRAFT_LLM") != "1"
+        ):
             return None
         try:
             self._llm = get_llm(temperature=0.2)
@@ -63,7 +66,6 @@ class ApplicationPreparationService:
         """
         init_db(self.db_path)
         profile = get_candidate_profile(user_id, self.db_path) or {}
-        preferences = get_job_preferences(user_id, self.db_path)
 
         candidate_name = profile.get("full_name") or "Candidate"
         skills = profile.get("technical_skills") or []
@@ -145,33 +147,16 @@ class ApplicationPreparationService:
                 f"Sincerely,\n{candidate_name}"
             )
 
-        # 4. Screening Question Drafts
+        # These employer-specific facts require candidate review, never guesses.
         question_drafts = [
-            {
-                "question": "How many years of relevant experience do you have?",
-                "draft_answer": str(max(1, len(experience) * 2)),
-                "requires_review": True,
-            },
-            {
-                "question": "Are you legally authorized to work in the role's designated country?",
-                "draft_answer": "Yes",
-                "requires_review": True,
-            },
-            {
-                "question": "Will you now or in the future require visa sponsorship?",
-                "draft_answer": "No",
-                "requires_review": True,
-            },
-            {
-                "question": "What is your desired salary / compensation expectation?",
-                "draft_answer": f"{preferences.get('min_salary', 'Competitive')} (open to discussion)",
-                "requires_review": True,
-            },
-            {
-                "question": "What is your availability / notice period?",
-                "draft_answer": "Standard 30 days notice (or immediate if agreed)",
-                "requires_review": True,
-            },
+            {"question": question, "draft_answer": "", "requires_review": True}
+            for question in (
+                "How many years of relevant experience do you have?",
+                "Are you legally authorized to work in the role's designated country?",
+                "Will you now or in the future require visa sponsorship?",
+                "What is your desired salary / compensation expectation?",
+                "What is your availability / notice period?",
+            )
         ]
 
         # 5. Missing Information Checklist

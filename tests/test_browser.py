@@ -45,7 +45,7 @@ def test_easy_apply_actuator_strictly_prohibited():
 
 @pytest.mark.asyncio
 async def test_external_apply_actuator_prohibits_linkedin():
-    """Verify that ExternalApplyActuator rejects any LinkedIn URLs with LinkedInPolicyViolationError."""
+    """LinkedIn jobs are never automated: apply() is review-only and opens no tab."""
     context = AsyncMock()
     actuator = ExternalApplyActuator(
         context=context,
@@ -60,18 +60,19 @@ async def test_external_apply_actuator_prohibits_linkedin():
         url="https://www.linkedin.com/jobs/view/101",
     )
 
-    with pytest.raises(LinkedInPolicyViolationError) as exc_info:
-        await actuator.apply(linkedin_job)
+    result = await actuator.apply(linkedin_job)
 
-    assert "Compliance Policy Violation" in str(exc_info.value)
-    assert "strictly prohibited" in str(exc_info.value)
+    # Review-only contract: no automation, no browser tab, explicit REVIEW_ONLY outcome.
+    assert result is False
+    assert actuator.last_outcome["reason_code"] == "REVIEW_ONLY"
+    assert actuator.last_outcome["status"] == "requires_manual"
     # Ensure no browser tab was opened for LinkedIn
     context.new_page.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_external_apply_actuator_rejects_unauthorized_domain():
-    """Verify that ExternalApplyActuator rejects non-ATS domains."""
+    """Non-ATS domains are never automated: apply() is review-only and opens no tab."""
     context = AsyncMock()
     actuator = ExternalApplyActuator(
         context=context,
@@ -86,15 +87,16 @@ async def test_external_apply_actuator_rejects_unauthorized_domain():
         url="https://sketchy-random-site.biz/apply",
     )
 
-    with pytest.raises(ValueError) as exc_info:
-        await actuator.apply(random_job)
+    result = await actuator.apply(random_job)
 
-    assert "not authorized for automated ATS application" in str(exc_info.value)
+    assert result is False
+    assert actuator.last_outcome["reason_code"] == "REVIEW_ONLY"
+    context.new_page.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_external_apply_actuator_authorized_ats_success(tmp_path):
-    """Verify successful application flow on authorized ATS domain (Greenhouse)."""
+async def test_external_apply_actuator_authorized_ats_is_review_only(tmp_path):
+    """Authorized ATS domains are no longer auto-submitted; apply() stays review-only."""
     context = AsyncMock()
     tab = AsyncMock()
     tab.url = "https://boards.greenhouse.io/stripe/jobs/101"
@@ -149,13 +151,18 @@ async def test_external_apply_actuator_authorized_ats_success(tmp_path):
     )
 
     result = await actuator.apply(job)
-    assert result is True
-    tab.close.assert_called_once()
+
+    # Review-only: the actuator must not open the form, fill it, or submit it.
+    assert result is False
+    assert actuator.last_outcome["reason_code"] == "REVIEW_ONLY"
+    assert actuator.last_outcome["success"] is False
+    context.new_page.assert_not_called()
+    tab.close.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_external_apply_halts_on_anti_bot_challenge():
-    """Verify that detecting Cloudflare / CAPTCHA challenge halts immediately without solving."""
+    """The actuator never reaches challenge gates: apply() is review-only, no tab opened."""
     context = AsyncMock()
     tab = AsyncMock()
     tab.url = "https://boards.greenhouse.io/challenge-running"
@@ -174,10 +181,12 @@ async def test_external_apply_halts_on_anti_bot_challenge():
         url="https://boards.greenhouse.io/acme/jobs/1",
     )
 
-    with pytest.raises(AntiBotChallengeDetected) as exc_info:
-        await actuator.apply(job)
+    result = await actuator.apply(job)
 
-    assert "Anti-bot challenge gate detected" in str(exc_info.value)
+    # No browser automation happens at all, so no challenge is encountered or solved.
+    assert result is False
+    assert actuator.last_outcome["reason_code"] == "REVIEW_ONLY"
+    context.new_page.assert_not_called()
 
 
 @pytest.mark.asyncio

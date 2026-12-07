@@ -2,6 +2,8 @@
 Unit & Integration Tests for AutoBot v2 Web Dashboard (aiohttp).
 """
 
+import asyncio
+
 import pytest
 import pytest_asyncio
 from aiohttp import FormData
@@ -185,6 +187,53 @@ async def test_execution_manager_broadcast():
     last_log = execution_manager.recent_logs[-1]
     assert last_log["type"] == "test_evt"
     assert last_log["data"]["test_key"] == "test_val"
+
+
+@pytest.mark.asyncio
+async def test_broadcast_filters_events_by_user():
+    """Verify user-scoped events are only delivered to matching SSE subscribers."""
+
+    class FakeStream:
+        def __init__(self):
+            self.written = []
+
+        async def write(self, chunk):
+            self.written.append(chunk)
+
+    s_admin = FakeStream()
+    s_user2 = FakeStream()
+    saved = dict(execution_manager.subscribers)
+    execution_manager.subscribers.clear()
+    execution_manager.subscribers[s_admin] = 1
+    execution_manager.subscribers[s_user2] = 2
+    try:
+        execution_manager.broadcast("log", {"message": "for user 2", "user_id": 2})
+        execution_manager.broadcast("status", {"state": "running"})  # system-wide
+        await asyncio.sleep(0.05)  # let the created send tasks run
+
+        admin_blob = b"".join(s_admin.written)
+        user2_blob = b"".join(s_user2.written)
+        assert b"for user 2" in user2_blob
+        assert b"for user 2" not in admin_blob
+        # System events without user_id still reach every subscriber.
+        assert b'"state": "running"' in admin_blob
+        assert b'"state": "running"' in user2_blob
+    finally:
+        execution_manager.subscribers.clear()
+        execution_manager.subscribers.update(saved)
+
+
+def test_sanitize_redirect_url_rejects_non_http_sinks():
+    """Open-redirect guard: only http(s) targets may reach an HTTPFound Location."""
+    from src.web.routes import sanitize_redirect_url
+
+    assert sanitize_redirect_url("javascript:alert(1)") == ""
+    assert sanitize_redirect_url("data:text/html,<script>") == ""
+    assert sanitize_redirect_url("vbscript:msgbox") == ""
+    assert sanitize_redirect_url("") == ""
+    assert sanitize_redirect_url(None) == ""
+    safe = sanitize_redirect_url("https://example.com/jobs/view/1?src=x#top")
+    assert safe.startswith("https://example.com/")
 
 
 @pytest.mark.asyncio
@@ -384,17 +433,18 @@ async def test_api_apply_portals_endpoint(client: TestClient, monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_api_portals_apply_validation(client: TestClient):
-    """Verify /api/portals/apply requires job_ids or job_id."""
+async def test_api_portals_apply_review_only(client: TestClient):
+    """Legacy /api/portals/apply is rejected with 409 REVIEW_ONLY (no auto-apply)."""
     resp = await client.post("/api/portals/apply", json={})
-    assert resp.status == 400
+    assert resp.status == 409
     data = await resp.json()
+    assert data["code"] == "REVIEW_ONLY"
     assert "error" in data
 
 
 @pytest.mark.asyncio
-async def test_api_portals_apply_execution(client: TestClient, monkeypatch):
-    """Verify /api/portals/apply triggers automated bot execution."""
+async def test_api_portals_apply_execution_is_review_only(client: TestClient, monkeypatch):
+    """Legacy /api/portals/apply never launches the bot; it returns 409 REVIEW_ONLY."""
     from unittest.mock import AsyncMock
 
     mock_apply = AsyncMock(return_value={"success": True, "total": 2, "succeeded": 2, "failed": 0})
@@ -406,28 +456,30 @@ async def test_api_portals_apply_execution(client: TestClient, monkeypatch):
         "background": True,
     }
     resp = await client.post("/api/portals/apply", json=payload)
-    assert resp.status == 200
+    assert resp.status == 409
     data = await resp.json()
-    assert data["success"] is True
-    assert data["count"] == 2
-    assert data["dry_run"] is True
+    assert data["code"] == "REVIEW_ONLY"
+    mock_apply.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_api_portals_apply_direct_validation(client: TestClient):
-    """Verify /api/portals/apply-direct validates URL presence and scheme."""
+async def test_api_portals_apply_direct_review_only(client: TestClient):
+    """Legacy /api/portals/apply-direct is rejected with 409 REVIEW_ONLY for any payload."""
     resp = await client.post("/api/portals/apply-direct", json={})
-    assert resp.status == 400
+    assert resp.status == 409
     data = await resp.json()
+    assert data["code"] == "REVIEW_ONLY"
     assert "error" in data
 
     resp2 = await client.post("/api/portals/apply-direct", json={"url": "not-a-valid-url"})
-    assert resp2.status == 400
+    assert resp2.status == 409
+    data2 = await resp2.json()
+    assert data2["code"] == "REVIEW_ONLY"
 
 
 @pytest.mark.asyncio
-async def test_api_portals_apply_direct_success(client: TestClient, monkeypatch):
-    """Verify 1-Click apply directly from arbitrary link parses job and launches bot."""
+async def test_api_portals_apply_direct_success_is_review_only(client: TestClient, monkeypatch):
+    """1-Click apply from an arbitrary link no longer launches the bot; 409 REVIEW_ONLY."""
     from unittest.mock import AsyncMock
 
     mock_apply = AsyncMock(return_value={"success": True, "total": 1, "succeeded": 1, "failed": 0})
@@ -439,17 +491,15 @@ async def test_api_portals_apply_direct_success(client: TestClient, monkeypatch)
         "background": True,
     }
     resp = await client.post("/api/portals/apply-direct", json=payload)
-    assert resp.status == 200
+    assert resp.status == 409
     data = await resp.json()
-    assert data["success"] is True
-    assert "job_id" in data
-    assert data["company"] == "Stripe"
-    assert data["dry_run"] is True
+    assert data["code"] == "REVIEW_ONLY"
+    mock_apply.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_api_portals_apply_direct_auto_prepend_https(client: TestClient, monkeypatch):
-    """Verify 1-Click apply automatically prepends https:// if omitted by user."""
+async def test_api_portals_apply_direct_auto_prepend_https_is_review_only(client: TestClient, monkeypatch):
+    """Scheme-less URLs are also rejected with 409 REVIEW_ONLY; no job is created."""
     from unittest.mock import AsyncMock
 
     mock_apply = AsyncMock(return_value={"success": True, "total": 1, "succeeded": 1, "failed": 0})
@@ -461,16 +511,15 @@ async def test_api_portals_apply_direct_auto_prepend_https(client: TestClient, m
         "background": True,
     }
     resp = await client.post("/api/portals/apply-direct", json=payload)
-    assert resp.status == 200
+    assert resp.status == 409
     data = await resp.json()
-    assert data["success"] is True
-    assert "job_id" in data
-    assert data["company"] == "Cloudflare"
+    assert data["code"] == "REVIEW_ONLY"
+    mock_apply.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_api_portals_apply_direct_preserves_in_portals(client: TestClient, monkeypatch):
-    """Verify directly applied custom job links appear in the portals list and are preserved."""
+async def test_api_portals_apply_direct_preserves_in_portals_is_review_only(client: TestClient, monkeypatch):
+    """Rejected direct-apply links are never added to the portals list."""
     from unittest.mock import AsyncMock
 
     mock_apply = AsyncMock(return_value={"success": True, "total": 1, "succeeded": 1, "failed": 0})
@@ -482,17 +531,17 @@ async def test_api_portals_apply_direct_preserves_in_portals(client: TestClient,
         "background": True,
     }
     resp = await client.post("/api/portals/apply-direct", json=payload)
-    assert resp.status == 200
+    assert resp.status == 409
     data = await resp.json()
-    assert data["success"] is True
-    job_id = data["job_id"]
+    assert data["code"] == "REVIEW_ONLY"
+    mock_apply.assert_not_called()
 
-    # Now verify it appears in /api/apply-portals
+    # The rejected link must not appear in the portals list.
     portals_resp = await client.get("/api/apply-portals")
     assert portals_resp.status == 200
     portals_data = await portals_resp.json()
     job_ids = [j.get("stable_id") or str(j.get("id")) for j in portals_data["jobs"]]
-    assert job_id in job_ids
+    assert "34413f8d-26bf-4bbc-8ade-eb309a0e2245" not in job_ids
 
 
 def test_resolve_search_keywords_unit():

@@ -86,13 +86,22 @@ def delete_user_account_and_data(
     init_db(db_path)
     now = datetime.now().isoformat()
 
-    try:
-        # Delete user files from disk
-        if user_storage_dir is None:
-            user_storage_dir = Path("data/users") / str(user_id)
+    # Delete user files from disk. Best-effort, but verify the result: if PII
+    # files remain on disk the erasure is incomplete and must not be reported
+    # as success (previously ignore_errors=True swallowed failures and the
+    # function still returned True).
+    files_purged = True
+    if user_storage_dir is None:
+        user_storage_dir = Path("data/users") / str(user_id)
+    if user_storage_dir.exists():
+        shutil.rmtree(user_storage_dir, ignore_errors=True)
         if user_storage_dir.exists():
-            shutil.rmtree(user_storage_dir, ignore_errors=True)
+            files_purged = False
+            logger.error(
+                f"[security]User storage dir for user_id={user_id} could not be fully removed; PII files may remain.[/security]"
+            )
 
+    try:
         # Revoke all active sessions immediately from memory and storage
         revoke_all_user_sessions(user_id, db_path)
 
@@ -122,8 +131,9 @@ def delete_user_account_and_data(
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
 
-        logger.info(f"[security]Completely purged all account and personal data for user_id={user_id}[/security]")
-        return True
+        if files_purged:
+            logger.info(f"[security]Completely purged all account and personal data for user_id={user_id}[/security]")
+        return files_purged
     except Exception as e:
         logger.error(f"Error purging user data: {e}")
         return False

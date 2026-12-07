@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional
 import urllib.parse
 
 from aiohttp import web
@@ -82,7 +82,7 @@ class AgentExecutionManager:
         self.active_task: Optional[asyncio.Task] = None
         self.is_running: bool = False
         self.current_node: str = "idle"
-        self.subscribers: Set[web.StreamResponse] = set()
+        self.subscribers: Dict[web.StreamResponse, Optional[int]] = {}
         self.recent_logs: List[Dict[str, Any]] = []
 
     def broadcast(self, event_type: str, data: Dict[str, Any]) -> None:
@@ -97,18 +97,22 @@ class AgentExecutionManager:
         if len(self.recent_logs) > 200:
             self.recent_logs.pop(0)
 
-        # Broadcast to active SSE streams
-        for ws in list(self.subscribers):
+        # Broadcast to active SSE streams, scoped to the event's user when present.
+        # Events without user_id are system-wide (e.g. status/idle pings) and go to all.
+        event_user = safe_data.get("user_id") if isinstance(safe_data, dict) else None
+        for ws, sub_user in list(self.subscribers.items()):
+            if event_user is not None and sub_user != event_user:
+                continue
             try:
                 msg = f"event: {event_type}\ndata: {json.dumps(safe_data)}\n\n".encode("utf-8")
                 async def _send(res=ws, m=msg):
                     try:
                         await res.write(m)
                     except Exception:
-                        self.subscribers.discard(res)
+                        self.subscribers.pop(res, None)
                 asyncio.create_task(_send())
             except Exception:
-                self.subscribers.discard(ws)
+                self.subscribers.pop(ws, None)
 
 
 execution_manager = AgentExecutionManager()
@@ -620,31 +624,66 @@ async def apply_direct_link_handler(request: web.Request) -> web.Response:
             company = domain_parts[0].title()
         title = "Engineering Role"
 
-    # Fast page title inspection if possible
+    # Fast page title inspection if possible.
+    # SSRF guard: verify the destination resolves only to public routable IPs
+    # before any server-side fetch, and re-validate every redirect hop
+    # (redirects are followed manually here instead of by aiohttp).
     try:
         import aiohttp
+        import socket as _socket
+        from src.discovery.security import is_ip_safe_for_egress
+
+        def _assert_public_host(url_str: str) -> None:
+            host = (urllib.parse.urlparse(url_str).hostname or "").lower()
+            if not host:
+                raise ValueError("URL has no hostname")
+            try:
+                addr_info = _socket.getaddrinfo(host, None)
+            except _socket.gaierror:
+                raise ValueError(f"cannot resolve host: {host}")
+            for info in addr_info:
+                if not is_ip_safe_for_egress(info[4][0]):
+                    raise ValueError(f"host {host} resolved to non-public address {info[4][0]}")
+
+        _assert_public_host(final_url)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=4)) as session:
-            async with session.get(final_url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}) as resp:
-                if resp.status == 200:
-                    html_text = await resp.text()
-                    title_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
-                    if title_match:
-                        raw_page_title = title_match.group(1).strip()
-                        if " - " in raw_page_title:
-                            parts = raw_page_title.split(" - ")
-                            title = parts[0].strip() if len(parts[0]) > 3 else parts[1].strip()
-                        elif " | " in raw_page_title:
-                            parts = raw_page_title.split(" | ")
-                            title = parts[0].strip()
-                        elif " at " in raw_page_title.lower():
-                            parts = re.split(r"\s+at\s+", raw_page_title, flags=re.IGNORECASE)
-                            title = parts[0].strip()
-                            if len(parts) > 1 and company == "Company":
-                                company = parts[1].strip()
-                        elif len(raw_page_title) > 3 and "just a moment" not in raw_page_title.lower():
-                            title = raw_page_title[:60]
-    except Exception:
-        pass
+            current_url = final_url
+            for _hop in range(4):
+                async with session.get(
+                    current_url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"},
+                    allow_redirects=False,
+                ) as resp:
+                    if resp.status in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("Location")
+                        if not location:
+                            break
+                        current_url = urllib.parse.urljoin(current_url, location)
+                        if not current_url.lower().startswith(("http://", "https://")):
+                            break
+                        _assert_public_host(current_url)
+                        continue
+                    if resp.status == 200:
+                        html_text = await resp.text()
+                        title_match = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
+                        if title_match:
+                            raw_page_title = title_match.group(1).strip()
+                            if " - " in raw_page_title:
+                                parts = raw_page_title.split(" - ")
+                                title = parts[0].strip() if len(parts[0]) > 3 else parts[1].strip()
+                            elif " | " in raw_page_title:
+                                parts = raw_page_title.split(" | ")
+                                title = parts[0].strip()
+                            elif " at " in raw_page_title.lower():
+                                parts = re.split(r"\s+at\s+", raw_page_title, flags=re.IGNORECASE)
+                                title = parts[0].strip()
+                                if len(parts) > 1 and company == "Company":
+                                    company = parts[1].strip()
+                            elif len(raw_page_title) > 3 and "just a moment" not in raw_page_title.lower():
+                                title = raw_page_title[:60]
+                    break
+    except Exception as e:
+        logger.debug(f"Skipping page title fetch for {final_url}: {e}")
 
     # 3. Save job to database
     fingerprint = hashlib.sha256(f"{final_url}:{time.time()}".encode()).hexdigest()[:10]
@@ -989,6 +1028,7 @@ async def upload_resume_handler(request: web.Request) -> web.Response:
         execution_manager.broadcast("log", {
             "level": "success",
             "message": f"Candidate resume uploaded: '{sanitized_filename}' ({size} bytes, {chunks_count} chunks extracted)",
+            "user_id": user_id,
         })
 
         return web.json_response({
@@ -1117,7 +1157,7 @@ async def start_run(request: web.Request) -> web.Response:
                     execution_manager.broadcast("log", {"level": "warning", "message": "No resume file found on disk; continuing in agile screening mode.", "user_id": user_id})
 
             execution_manager.broadcast("log", {"level": "info", "message": f"Commencing agent execution (dry_run={dry_run})...", "user_id": user_id})
-            await run_agent(cfg, env, dry_run=dry_run)
+            await run_agent(cfg, env, dry_run=dry_run, user_id=user_id)
             execution_manager.broadcast("log", {"level": "success", "message": "Agent execution finished successfully.", "user_id": user_id})
 
         except Exception as e:
@@ -1260,7 +1300,7 @@ async def search_live_handler(request: web.Request) -> web.Response:
             def cb(lvl: str, msg: str):
                 execution_manager.broadcast("log", {"level": lvl, "message": msg, "user_id": user_id})
                 if any(k in msg for k in ("Matched:", "Discovered", "Resolved direct ATS", "Filtered low-fit", "complete")):
-                    execution_manager.broadcast("portal_update", {"job_id": None, "status": "discovered"})
+                    execution_manager.broadcast("portal_update", {"job_id": None, "status": "discovered", "user_id": user_id})
 
             if target == "google_only":
                 await run_direct_google_keyword_search(
@@ -1292,7 +1332,7 @@ async def search_live_handler(request: web.Request) -> web.Response:
                         engine = JobDiscoveryEngine()
                         ats_jobs = await asyncio.wait_for(engine.discover_jobs(keywords=ats_kws), timeout=35.0)
                         execution_manager.broadcast("log", {"level": "success", "message": f"✓ Direct ATS discovery indexed {len(ats_jobs)} matching Greenhouse/Ashby/Lever portals.", "user_id": user_id})
-                        execution_manager.broadcast("portal_update", {"job_id": None, "status": "discovered"})
+                        execution_manager.broadcast("portal_update", {"job_id": None, "status": "discovered", "user_id": user_id})
                     except Exception as ats_err:
                         logger.debug(f"Direct ATS sync during live search skipped/timeout: {ats_err}")
 
@@ -1373,7 +1413,7 @@ async def sse_logs_stream(request: web.Request) -> web.StreamResponse:
     )
     await response.prepare(request)
 
-    execution_manager.subscribers.add(response)
+    execution_manager.subscribers[response] = user_id
     try:
         # Send initial backlog (filtered to general system or user-scoped events)
         for item in execution_manager.recent_logs[-20:]:
@@ -1395,7 +1435,7 @@ async def sse_logs_stream(request: web.Request) -> web.StreamResponse:
     except (asyncio.CancelledError, ConnectionResetError, Exception):
         pass
     finally:
-        execution_manager.subscribers.discard(response)
+        execution_manager.subscribers.pop(response, None)
 
     return response
 
@@ -1616,6 +1656,12 @@ async def import_job_handler(request: web.Request) -> web.Response:
 
         if not title or not company or not description:
             return web.json_response({"error": "Title, company, and description are required."}, status=400)
+
+        # Reject non-http(s) URLs at the import boundary: stored values are
+        # later rendered into dashboard hrefs (javascript:/data: payloads
+        # would execute as XSS when clicked).
+        if app_url and not app_url.lower().startswith(("http://", "https://")):
+            return web.json_response({"error": "application_url must be an http(s) URL."}, status=400)
 
         # Route via LinkedInWorkflowManager if URL is LinkedIn, else manual
         manager = LinkedInWorkflowManager()
@@ -1919,7 +1965,9 @@ async def approve_application_pack_handler(request: web.Request) -> web.Response
         user_id = get_current_user_id(request)
         data = await request.json()
         pack_id = int(data.get("pack_id", 0))
-        approved = bool(data.get("approved", True))
+        approved = data.get("approved")
+        if type(approved) is not bool:
+            return web.json_response({"error": "Send an explicit approval or revocation."}, status=400)
 
         prep = ApplicationPreparationService()
         ok = prep.set_user_approval(user_id=user_id, pack_id=pack_id, approved=approved)
@@ -1992,7 +2040,7 @@ async def confirm_linkedin_submission_handler(request: web.Request) -> web.Respo
         user_id = get_current_user_id(request)
         data = await request.json()
         stable_id = data.get("stable_id", "")
-        confirmed = bool(data.get("confirmed", True))
+        confirmed = data.get("confirmed") is True
         notes = data.get("notes", "")
 
         manager = LinkedInWorkflowManager()
@@ -2170,10 +2218,15 @@ async def get_audit_logs_handler(request: web.Request) -> web.Response:
 
 
 def sanitize_redirect_url(url: str) -> str:
-    """Ensure redirect location is a valid, properly escaped HTTP/HTTPS URL."""
+    """Return the URL only if it is a safe http(s) redirect target; else "".
+
+    Percent-encodes the path/query/fragment to prevent URL/header injection.
+    Non-http(s) schemes (javascript:, data:, vbscript:, etc.) are rejected so
+    they can never reach an HTTPFound Location header (open-redirect / XSS sink).
+    """
     url = (url or "").strip()
-    if not url.startswith(("http://", "https://")):
-        return url
+    if not url.lower().startswith(("http://", "https://")):
+        return ""
     parts = urllib.parse.urlsplit(url)
     path = urllib.parse.quote(parts.path, safe="/:@=+$,-._~")
     query = urllib.parse.quote(parts.query, safe="=&?+-_~%[]")
@@ -2206,7 +2259,7 @@ async def _public_job_form(request):
     if not isinstance(raw, dict):
         raw = {}
     if (raw.get("is_easy_apply") is True or raw.get("apply_type") in ("easy_apply", "Easy Apply")
-            or row["tracked_type"] == "easy_apply" or "easy apply" in row["source_name"].lower()):
+            or row["tracked_type"] == "easy_apply" or "easy apply" in str(row["source_name"] or "").lower()):
         return None, "This posting uses LinkedIn Easy Apply."
     for candidate in (raw.get("direct_apply_url"), row["application_url"], row["tracked_url"], raw.get("apply_url")):
         direct = public_form_url(candidate, row["title"])
@@ -2239,9 +2292,10 @@ async def _public_job_form(request):
 
 async def open_job_form_handler(request: web.Request) -> web.Response:
     direct, reason = await _public_job_form(request)
-    if direct:
-        raise web.HTTPFound(location=direct)
-    return web.Response(text=reason, status=404)
+    safe_location = sanitize_redirect_url(direct) if direct else ""
+    if safe_location:
+        raise web.HTTPFound(location=safe_location)
+    return web.Response(text=reason or "No safe application link was found for this posting.", status=404)
 
 
 async def resolve_apply_url_handler(request: web.Request) -> web.Response:

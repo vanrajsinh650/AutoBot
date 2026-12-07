@@ -96,7 +96,11 @@ class ApplyNode:
             f"[agent]🚀 Submitting application to '{current_job.title}' @ '{current_job.company}'...[/agent]"
         )
 
-        success = True
+        # Without an executor there is no way to actually submit the form.
+        # Defaulting to success here used to fabricate APPLIED records (which
+        # then permanently blacklist the job via UNIQUE(user_id, job_id)),
+        # so treat a missing executor as a failure instead.
+        success = False
         if self.executor:
             try:
                 res = self.executor(current_job, cover_letter_text)
@@ -107,6 +111,11 @@ class ApplyNode:
             except Exception as e:
                 logger.error(f"Application execution error for {current_job.job_id}: {e}")
                 success = False
+        else:
+            logger.error(
+                f"No application executor configured; refusing to mark "
+                f"'{current_job.title}' as applied."
+            )
 
         if self.delay_between_jobs > 0 and not is_dry_run:
             import time
@@ -169,7 +178,11 @@ class ApplyNode:
             f"[agent]🚀 Submitting application to '{current_job.title}' @ '{current_job.company}'...[/agent]"
         )
 
-        success = True
+        # Without an executor there is no way to actually submit the form.
+        # Defaulting to success here used to fabricate APPLIED records (which
+        # then permanently blacklist the job via UNIQUE(user_id, job_id)),
+        # so treat a missing executor as a failure instead.
+        success = False
         if self.executor:
             try:
                 res = self.executor(current_job, cover_letter_text)
@@ -180,6 +193,11 @@ class ApplyNode:
             except Exception as e:
                 logger.error(f"Application execution error for {current_job.job_id}: {e}")
                 success = False
+        else:
+            logger.error(
+                f"No application executor configured; refusing to mark "
+                f"'{current_job.title}' as applied."
+            )
 
         if self.delay_between_jobs > 0 and not is_dry_run:
             await asyncio.sleep(self.delay_between_jobs)

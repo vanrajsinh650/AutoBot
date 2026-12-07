@@ -4,11 +4,18 @@
 #
 #  Services:
 #    - Qdrant  : vector database (stores your profile embeddings)
+#    - postgres-staging : opt-in Postgres for the local pilot staging
+#      backend (profile "staging"; loopback-bound, synthetic creds)
 #
 #  Usage:
 #    docker compose up -d          → start
 #    docker compose down           → stop
 #    docker compose logs qdrant    → check logs
+#    docker compose --profile staging up -d   → start staging Postgres
+#    docker compose --profile staging down    → stop (data kept in volume)
+#
+#  ⚠ Never run `docker compose down -v` for staging: that DELETES the
+#    staging database volume. Use plain `down` to keep data.
 # ═══════════════════════════════════════════════════════════
 
 version: "3.9"
@@ -45,7 +52,32 @@ services:
       - QDRANT__LOG_LEVEL=INFO
     restart: unless-stopped
 
+  # ── Staging Postgres (opt-in pilot backend) ─────────────────
+  # Loopback-bound only (127.0.0.1:55432) — never exposed publicly.
+  # Synthetic credentials; override via .env (AUTOBOT_PG_*).
+  postgres-staging:
+    profiles: ["staging"]
+    image: postgres:16-alpine
+    container_name: autobot-staging-postgres
+    environment:
+      POSTGRES_DB: ${AUTOBOT_PG_DB:-autobot_staging}
+      POSTGRES_USER: ${AUTOBOT_PG_USER:-autobot_staging}
+      POSTGRES_PASSWORD: ${AUTOBOT_PG_PASSWORD:-autobot_staging_local_only}
+    ports:
+      - "127.0.0.1:55432:5432"   # loopback only — not reachable from other machines
+    volumes:
+      - staging_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AUTOBOT_PG_USER:-autobot_staging} -d ${AUTOBOT_PG_DB:-autobot_staging}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
 volumes:
   scraper_state:
   qdrant_data:
+    driver: local
+  staging_pg_data:
     driver: local

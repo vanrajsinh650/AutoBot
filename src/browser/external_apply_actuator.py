@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from playwright.async_api import BrowserContext, Page
 
 from src.agent.state import JobPosting
+from src.application.autofill_policy import REVIEW_REQUIRED, verified_contact_answer
 from src.application.workflows import AntiBotChallengeDetected, LinkedInPolicyViolationError
 from src.memory.form_rag import FormRAG
 from src.memory.models import FieldType
@@ -412,85 +413,16 @@ class ExternalApplyActuator:
         field_type: str = "text",
         required: bool = True,
     ) -> str:
-        """
-        Resolve a form question using learned Q&A memory, profile/config, FormRAG, and Groq AI.
-        If uncertain and required, records the question for user instruction and returns ''.
-        """
-        candidate = getattr(self, "candidate_info", {}) or {}
-        cache = getattr(self, "_question_cache", None)
-        unknown_reasons = getattr(self, "_batch_unknown_reasons", None)
-        cache_key = (
-            re.sub(r"\s+", " ", (question or "").strip().lower()),
-            tuple(options or []),
-            field_type or "text",
+        """Autofill contact facts only; do not call an LLM to guess form answers."""
+        answer = verified_contact_answer(
+            question, getattr(self, "candidate_info", {}) or {}, options, field_type
         )
-        if isinstance(cache, dict) and cache_key in cache:
-            ans_cached = cache[cache_key]
-            if ans_cached:
-                return ans_cached
-            if required and isinstance(unknown_reasons, dict) and cache_key in unknown_reasons:
-                self._record_unknown_question(
-                    question=question,
-                    field_type=field_type,
-                    options=options,
-                    reason=unknown_reasons[cache_key],
-                )
-            return ""
-        if required and isinstance(unknown_reasons, dict) and cache_key in unknown_reasons:
+        if not answer and required:
             self._record_unknown_question(
-                question=question,
-                field_type=field_type,
-                options=options,
-                reason=unknown_reasons[cache_key],
+                question=question, field_type=field_type,
+                options=options, reason="Candidate review required.",
             )
-            return ""
-
-        from src.browser.groq_form_assistant import resolve_form_question_with_confidence
-        res = resolve_form_question_with_confidence(
-            question=question,
-            options=options,
-            field_type=field_type,
-            candidate_info=candidate,
-            user_id=getattr(self, "user_id", 1),
-        )
-        if res.get("confident") and res.get("answer"):
-            ans_str = str(res["answer"])
-            if isinstance(cache, dict):
-                cache[cache_key] = ans_str
-            return ans_str
-
-        # Do not let FormRAG fabricate missing personal/contact PII or questions explicitly flagged as needing user instruction
-        q_low = (question or "").lower()
-        pii_guard_terms = (
-            "street address", "postal", "zip code", "country dialing", "first name",
-            "last name", "email", "phone", "city", "state", "linkedin", "github",
-            "portfolio", "website", "current company", "current job title",
-        )
-        explicitly_unknown = (res.get("source") == "unknown")
-        is_pii_hint = any(t in q_low for t in pii_guard_terms)
-
-        if self.form_rag is not None and not is_pii_hint and not explicitly_unknown:
-            try:
-                f_enum = FieldType.SELECT if field_type == "select" else (FieldType.RADIO if field_type == "radio" else FieldType.TEXT)
-                rag_ans = self.form_rag.answer_question(question=question, field_type=f_enum, options=options, required=required)
-                if rag_ans and rag_ans.answer and float(rag_ans.confidence or 0.0) >= 0.75:
-                    ans_str = str(rag_ans.answer)
-                    if isinstance(cache, dict):
-                        cache[cache_key] = ans_str
-                    return ans_str
-            except Exception:
-                pass
-
-        if required:
-            self._record_unknown_question(
-                question=question,
-                field_type=field_type,
-                options=options,
-                reason=str(res.get("reason") or "New question needs user instruction"),
-            )
-        elif isinstance(cache, dict):
-            cache[cache_key] = ""
-        return ""
+        return answer
 
     async def _prefetch_batch_form_answers(self, page: Any) -> int:
         """
@@ -870,6 +802,17 @@ class ExternalApplyActuator:
         return None
 
     async def apply(
+        self,
+        job: JobPosting,
+        apply_url: Optional[str] = None,
+        cover_letter: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> bool:
+        """Keep employer forms and submission outside the legacy actuator."""
+        self.last_outcome = dict(REVIEW_REQUIRED)
+        return False
+
+    async def _legacy_apply(
         self,
         job: JobPosting,
         apply_url: Optional[str] = None,
@@ -2538,89 +2481,8 @@ class ExternalApplyActuator:
         return filled
 
     async def _fill_checkboxes(self, page: Any) -> int:
-        """Check all required privacy policies, data processing consent, and declaration checkboxes."""
-        checked_count = 0
-        contexts = self._get_interactive_contexts(page)
-
-        for ctx in contexts:
-            try:
-                if not hasattr(ctx, "query_selector_all"):
-                    continue
-                raw_boxes = ctx.query_selector_all("input[type='checkbox']")
-                checkboxes = await raw_boxes if inspect.isawaitable(raw_boxes) else raw_boxes
-                if not isinstance(checkboxes, list):
-                    continue
-
-                for chk in checkboxes:
-                    try:
-                        is_vis = await _eval_maybe_async(getattr(chk, "is_visible", None))
-                        if not is_vis:
-                            continue
-                        is_chk = await _eval_maybe_async(getattr(chk, "is_checked", None))
-                        if is_chk:
-                            continue
-
-                        info = ctx.evaluate("""(el) => {
-                            let text = '';
-                            if (el.id) {
-                                try {
-                                    const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-                                    if (l) text = l.innerText || '';
-                                } catch (e) {}
-                            }
-                            if (!text && el.closest('label')) text = el.closest('label').innerText || '';
-                            const qWrap = el.closest('.field, fieldset, .application-question, [class*="question" i]');
-                            const qTxt = qWrap ? (qWrap.innerText || '') : '';
-                            if (!text) text = el.getAttribute('aria-label') || el.name || el.id || '';
-                            const combined = `${text} ${qTxt}`.toLowerCase();
-                            const isReq = Boolean(
-                                el.required || el.getAttribute('aria-required') === 'true' ||
-                                el.classList.contains('required') ||
-                                qTxt.includes('*') || qTxt.includes('✱')
-                            );
-                            return { text: combined.slice(0, 300), name: (el.name || '').toLowerCase(), isRequired: isReq };
-                        }""", chk) if hasattr(ctx, "evaluate") else None
-                        if inspect.isawaitable(info):
-                            info = await info
-
-                        info_dict = info if isinstance(info, dict) else {}
-                        lbl_text = info_dict.get("text", "")
-                        chk_name = info_dict.get("name", "")
-                        is_req = info_dict.get("isRequired", False)
-
-                        # Never blindly check non-consent pronoun option checkboxes (e.g. Lever He/She/They list)
-                        if "pronoun" in chk_name or "pronoun" in lbl_text:
-                            continue
-
-                        is_consent = any(w in lbl_text for w in (
-                            "agree", "consent", "privacy", "terms", "policy", "certify",
-                            "acknowledge", "declaration", "confirm", "accept", "condition",
-                            "accurate", "truth", "statement", "understand"
-                        ))
-
-                        is_marketing = any(m in lbl_text for m in ("newsletter", "marketing", "promotional", "subscription"))
-                        if is_marketing and not is_req:
-                            continue
-
-                        if is_req or is_consent:
-                            res = chk.check() if hasattr(chk, "check") else chk.click()
-                            if inspect.isawaitable(res):
-                                await res
-                            if hasattr(ctx, "evaluate"):
-                                ev = ctx.evaluate("""(el) => {
-                                    el.dispatchEvent(new Event('change', { bubbles: true }));
-                                    el.dispatchEvent(new Event('input', { bubbles: true }));
-                                }""", chk)
-                                if inspect.isawaitable(ev):
-                                    await ev
-                            checked_count += 1
-                            await human_delay(100, 200)
-                    except Exception:
-                        continue
-            except Exception:
-                continue
-
-        return checked_count
+        """Leave consent and declarations for the candidate."""
+        return 0
 
     async def _fill_all_unrecognized_with_ai(self, page: Any) -> int:
         """Scan for remaining empty text inputs or textareas and populate them with Groq AI."""

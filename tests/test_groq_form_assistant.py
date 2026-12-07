@@ -120,7 +120,10 @@ async def test_actuator_prefetch_and_validation_audit(tmp_path):
 
     act = ExternalApplyActuator(
         context=mock_ctx,
-        candidate_info={"first_name": "Vanraj", "last_name": "Solanki", "skills": ["Python", "FastAPI"]},
+        candidate_info={
+            "first_name": "Vanraj", "last_name": "Solanki", "skills": ["Python", "FastAPI"],
+            "email": "vanraj@example.com",
+        },
     )
     act._question_cache = {}
     act._batch_unknown_reasons = {}
@@ -137,14 +140,22 @@ async def test_actuator_prefetch_and_validation_audit(tmp_path):
         cached = await act._prefetch_batch_form_answers(mock_page)
         assert cached == 1
 
-    # _resolve_question must use pre-fetched cache without calling resolve_form_question_with_confidence
+    # Review-only contract: LLM-sourced answers are cached for the draft but never
+    # autofilled; _resolve_question only fills verified contact facts and records
+    # everything else as unknown for candidate review.
     with patch("src.browser.groq_form_assistant.resolve_form_question_with_confidence") as m_single:
         ans = act._resolve_question("Primary backend stack?", options=["Python / FastAPI", "Ruby"], field_type="select", required=True)
-        assert ans == "Python / FastAPI"
+        assert ans == ""
         unk = act._resolve_question("Why this company?", options=None, field_type="text", required=True)
         assert unk == ""
+        # Verified contact facts are still autofilled from candidate_info.
+        email = act._resolve_question("Email", options=None, field_type="email", required=True)
+        assert email == "vanraj@example.com"
         assert m_single.call_count == 0
-        assert len(act.unknown_questions) == 1
+        assert len(act.unknown_questions) == 2
+        assert {q["question"] for q in act.unknown_questions} == {
+            "Primary backend stack?", "Why this company?",
+        }
 
     audit = await act._audit_validation_errors(mock_page)
     assert audit["invalid"] == ["Why this company?"]

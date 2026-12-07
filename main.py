@@ -84,6 +84,21 @@ def parse_args():
         choices=["google", "linkedin"],
         help="Where to search: 'google' (default, direct inside Chrome) or 'linkedin'",
     )
+    parser.add_argument(
+        "--staging",
+        action="store_true",
+        help="Enable the local Postgres staging backend (opt-in; requires AUTOBOT_PG_* env vars)",
+    )
+    parser.add_argument(
+        "--staging-migrate",
+        action="store_true",
+        help="With --staging: apply staging schema migrations and exit (no server)",
+    )
+    parser.add_argument(
+        "--staging-worker",
+        action="store_true",
+        help="With --staging: run the durable draft queue worker (review-only, offline)",
+    )
     return parser.parse_args()
 
 
@@ -158,9 +173,100 @@ async def main(args=None):
     await run_agent(cfg, env, dry_run=args.dry_run)
 
 
+def _configure_staging() -> None:
+    """
+    Activate the Postgres staging backend from environment variables.
+
+    Sets AUTOBOT_STORAGE_BACKEND=postgres and strict auth (server-derived user
+    context), then validates that the driver and database are reachable so we
+    fail fast with a clear message instead of erroring on first request.
+    """
+    os.environ["AUTOBOT_STORAGE_BACKEND"] = "postgres"
+    os.environ.setdefault("AUTOBOT_STRICT_AUTH", "1")
+
+    from src.storage.staging import get_pg_connection, get_pg_dsn, staging_enabled
+
+    if not staging_enabled():
+        console.print(
+            "[bold red]Staging backend not enabled.[/bold red] "
+            "Set AUTOBOT_STORAGE_BACKEND=postgres (or use --staging)."
+        )
+        sys.exit(1)
+
+    try:
+        conn = get_pg_connection()
+        conn.close()
+    except RuntimeError as exc:
+        # Driver missing (psycopg not installed)
+        console.print(f"[bold red]{exc}[/bold red]")
+        sys.exit(1)
+    except Exception as exc:
+        console.print(
+            f"[bold red]Cannot reach the staging Postgres database:[/bold red] {exc}\n"
+            f"DSN target: {get_pg_dsn().split('@')[-1]}\n"
+            "Start it with: [cyan]docker compose --profile staging up -d[/cyan]"
+        )
+        sys.exit(1)
+
+    console.print("[green]✓ Staging backend active (Postgres, strict auth).[/green]")
+
+
+def _run_staging_migrations() -> None:
+    """Apply versioned staging migrations against the active backend and exit."""
+    from src.storage.staging import get_pg_connection, init_staging_schema
+
+    conn = get_pg_connection()
+    try:
+        init_staging_schema(conn)
+        console.print("[green]✓ Staging schema migrations applied.[/green]")
+    finally:
+        conn.close()
+
+
+def _run_staging_worker() -> None:
+    """Run the durable draft queue worker against the staging backend."""
+    from src.storage.staging import get_pg_connection
+    from src.storage.draft_queue import run_draft_worker
+    from src.application.staging_drafts import synthetic_draft_handler
+
+    worker_id = f"staging-worker-{os.getpid()}"
+    console.print(
+        f"[cyan]Draft worker {worker_id} started (review-only, offline). "
+        "Ctrl+C to stop.[/cyan]"
+    )
+    try:
+        stats = run_draft_worker(
+            conn_factory=get_pg_connection,
+            worker_id=worker_id,
+            handler=synthetic_draft_handler,
+            poll_seconds=1.0,
+            lease_seconds=60,
+        )
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Worker stopped.[/yellow]")
+        return
+    console.print(
+        f"[green]Worker finished:[/green] processed={stats['processed']} "
+        f"failed={stats['failed']} idle_cycles={stats['idle_cycles']}"
+    )
+
+
 if __name__ == "__main__":
     args = parse_args()
-    if args.ui or getattr(args, "frontend_only", False):
+    if getattr(args, "staging", False):
+        _configure_staging()
+        if getattr(args, "staging_migrate", False):
+            _run_staging_migrations()
+        elif getattr(args, "staging_worker", False):
+            _run_staging_worker()
+        else:
+            # Staging is a web workflow: force the dashboard entry point.
+            from src.web.server import start_server
+            try:
+                start_server(host=args.host, port=args.port)
+            except KeyboardInterrupt:
+                console.print("\n[yellow]⚡ Server stopped by user.[/yellow]")
+    elif args.ui or getattr(args, "frontend_only", False):
         if getattr(args, "frontend_only", False):
             os.environ["AUTOBOT_DISABLE_SCHEDULER"] = "1"
             os.environ["AUTOBOT_FRONTEND_ONLY"] = "1"

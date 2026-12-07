@@ -222,6 +222,13 @@ def test_apply_node():
     assert res_fail["last_outcome"] == ApplicationOutcome.FAILED
     assert res_fail["failed_count"] == 3
 
+    # 4. Live without any executor must NOT fabricate an APPLIED record
+    #    (regression: success defaulted to True, marking unsubmitted jobs as applied)
+    node_noexec = ApplyNode(executor=None, delay_between_jobs=0)
+    res_noexec = node_noexec({"current_job": job, "dry_run": False, "failed_count": 0})
+    assert res_noexec["last_outcome"] == ApplicationOutcome.FAILED
+    assert res_noexec["failed_count"] == 1
+
 
 def test_record_node(tmp_path):
     """Verify RecordNode saves result to database, updates counts, and resets registers."""
@@ -253,6 +260,36 @@ def test_record_node(tmp_path):
 
     # Check persistence in DB
     assert is_already_applied("j1", db_path=db_file)
+
+
+def test_record_node_attributes_application_to_owner(tmp_path):
+    """RecordNode must persist applications under the authenticated user, not a hardcoded user."""
+    import sqlite3
+
+    db_file = str(tmp_path / "test_record_owner.db")
+    init_db(db_file)
+    node = RecordNode(db_path=db_file, user_id=42)
+
+    job = JobPosting(job_id="j-owner", title="Data Eng", company="Globex")
+    state = {
+        "current_job": job,
+        "current_evaluation": None,
+        "last_outcome": ApplicationOutcome.APPLIED,
+        "skipped_count": 0,
+        "history": [],
+    }
+    node(state)
+
+    conn = sqlite3.connect(db_file)
+    try:
+        row = conn.execute(
+            "SELECT user_id FROM applications WHERE job_id = ?", ("j-owner",)
+        ).fetchone()
+    finally:
+        conn.close()
+
+    assert row is not None, "application was not persisted"
+    assert row[0] == 42, "application must be attributed to the owning user"
 
 
 def test_advance_node():

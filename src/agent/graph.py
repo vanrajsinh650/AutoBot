@@ -50,6 +50,7 @@ from src.utils.logger import console, logger
 def create_initial_state(
     cfg: AppConfig,
     dry_run: bool = False,
+    user_id: int = 1,
 ) -> AgentState:
     """
     Construct the baseline AgentState from application configuration.
@@ -58,7 +59,7 @@ def create_initial_state(
     configured_kws = list(cfg.search.keywords) if cfg.search.keywords else []
     resolved_kws, kw_origin = resolve_search_keywords(
         user_provided=configured_kws or None,
-        user_id=1,
+        user_id=user_id,
     )
     keywords = resolved_kws or ["Python Developer", "FastAPI Developer", "AI Engineer"]
     first_keyword = keywords[0] if keywords else "Python Developer"
@@ -96,6 +97,7 @@ def build_job_agent_graph(
     blacklist_keywords: Optional[list] = None,
     db_path: Optional[str] = None,
     delay_between_jobs: float = 2.0,
+    user_id: int = 1,
 ) -> CompiledStateGraph:
     """
     Assemble and compile the AutoBot LangGraph state machine.
@@ -108,6 +110,7 @@ def build_job_agent_graph(
         blacklist_companies: Explicit company exclusion list.
         blacklist_keywords: Explicit title keyword exclusion list.
         db_path: Path to SQLite persistence database.
+        user_id: Tenant owner; recorded applications are attributed to this user.
 
     Returns:
         CompiledStateGraph executable with .invoke() or .ainvoke().
@@ -127,7 +130,7 @@ def build_job_agent_graph(
         cover_letter_gen=cover_letter_gen,
         delay_between_jobs=delay_between_jobs,
     )
-    record_node = RecordNode(db_path=db_path)
+    record_node = RecordNode(db_path=db_path, user_id=user_id)
     advance_node = AdvanceNode()
 
     # 2. Register Nodes
@@ -191,12 +194,14 @@ async def run_agent(
     retriever: Optional[ProfileRetriever] = None,
     cover_letter_gen: Optional[CoverLetterGenerator] = None,
     db_path: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     High-level entry point called from main.py to execute the autonomous job application loop.
     """
     app_cfg = cfg or get_config()
     app_env = env or get_env()
+    tenant_user_id = user_id or 1
 
     # 1. Initialize SQLite Database & Session
     init_db(db_path)
@@ -253,6 +258,7 @@ async def run_agent(
 
             resume_file = Path(app_cfg.profile.resume_path)
             form_rag = FormRAG(retriever=retriever, llm=llm)
+            form_rag.user_id = tenant_user_id
             logger.info("[agent]🌐 Auto-launching BrowserBridge for live LinkedIn search & applications...[/agent]")
             async with BrowserBridge(
                 form_rag=form_rag,
@@ -270,6 +276,7 @@ async def run_agent(
                     retriever=retriever,
                     cover_letter_gen=cover_letter_gen,
                     db_path=db_path,
+                    user_id=tenant_user_id,
                 )
         except Exception as e:
             logger.warning(
@@ -287,32 +294,41 @@ async def run_agent(
         blacklist_keywords=app_cfg.blacklist.title_keywords,
         db_path=db_path,
         delay_between_jobs=delay_between_jobs,
+        user_id=tenant_user_id,
     )
 
     # 4. Initialize State & Execute Graph
-    initial_state = create_initial_state(app_cfg, dry_run=dry_run)
+    initial_state = create_initial_state(app_cfg, dry_run=dry_run, user_id=tenant_user_id)
     logger.info("[agent]⚡ Commencing LangGraph execution loop...[/agent]")
 
     final_state: Dict[str, Any] = dict(initial_state)
+    chunks_seen = 0
     try:
         from src.web.routes import execution_manager
         async for chunk in graph.astream(initial_state):
+            chunks_seen += 1
             for node_name in chunk.keys():
                 execution_manager.current_node = node_name
-                execution_manager.broadcast("status", {"state": "running", "node": node_name})
+                execution_manager.broadcast("status", {"state": "running", "node": node_name, "user_id": tenant_user_id})
                 msg = chunk[node_name].get("status_message") or f"Node {node_name} completed."
-                execution_manager.broadcast("log", {"level": "info", "message": msg})
+                execution_manager.broadcast("log", {"level": "info", "message": msg, "user_id": tenant_user_id})
                 final_state.update(chunk[node_name])
     except Exception as e:
-        logger.debug(f"Streaming execution fallback to invoke: {e}")
-        try:
-            final_state = await graph.ainvoke(initial_state)
-        except Exception as e2:
-            logger.error(f"Error during agent graph execution: {e2}")
+        logger.error(f"Streaming execution interrupted: {e}")
+        if chunks_seen == 0:
+            # Nothing ran yet, so a single ainvoke retry is safe (no side effects).
             try:
-                final_state = graph.invoke(initial_state)
-            except Exception as e3:
-                logger.error(f"Synchronous graph execution failed as well: {e3}")
+                final_state = await graph.ainvoke(initial_state)
+            except Exception as e2:
+                logger.error(f"Error during agent graph execution: {e2}")
+        else:
+            # Nodes already ran with real side effects (recorded applications,
+            # sessions). Re-running the whole graph from scratch could duplicate
+            # them, so keep the partial results instead of retrying.
+            logger.warning(
+                f"Agent graph stopped after {chunks_seen} streamed node(s); "
+                "continuing with partial results instead of re-running."
+            )
 
     # 5. Session Wrap-up & Telemetry
     applied = final_state.get("applied_count", 0)

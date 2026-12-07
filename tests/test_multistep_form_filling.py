@@ -33,8 +33,8 @@ async def test_iframe_interactive_contexts():
 
 
 @pytest.mark.asyncio
-async def test_checkbox_consent_filling():
-    """Verify actuator checks required and terms/privacy checkboxes."""
+async def test_checkbox_consent_left_for_candidate():
+    """Review-only: consent/declaration checkboxes are never auto-checked."""
     context = AsyncMock()
     page = AsyncMock()
     page.frames = []
@@ -52,13 +52,13 @@ async def test_checkbox_consent_filling():
 
     actuator = ExternalApplyActuator(context=context, cfg=AppConfig())
     checked = await actuator._fill_checkboxes(page)
-    assert checked == 1
-    chk1.check.assert_called_once()
+    assert checked == 0
+    chk1.check.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_radio_group_filling():
-    """Verify actuator correctly answers and checks radio buttons."""
+async def test_radio_group_skipped_for_review():
+    """Review-only: radio questions without a verified contact answer stay unchecked."""
     context = AsyncMock()
     page = AsyncMock()
     page.frames = []
@@ -76,13 +76,15 @@ async def test_radio_group_filling():
 
     actuator = ExternalApplyActuator(context=context, cfg=AppConfig())
     filled = await actuator._fill_radio_groups(page)
-    assert filled == 1
-    radio_yes.check.assert_called_once()
+    assert filled == 0
+    radio_yes.check.assert_not_called()
+    # The unanswered question is recorded for candidate review instead of guessed.
+    assert any(q["question"] == "Are you authorized to work in India?" for q in actuator.unknown_questions)
 
 
 @pytest.mark.asyncio
-async def test_select_dropdown_filling():
-    """Verify actuator selects matching option from select dropdown."""
+async def test_select_dropdown_skipped_for_review():
+    """Review-only: dropdowns without a verified contact answer are left untouched."""
     context = AsyncMock()
     page = AsyncMock()
     page.frames = []
@@ -103,8 +105,8 @@ async def test_select_dropdown_filling():
 
     actuator = ExternalApplyActuator(context=context, cfg=AppConfig())
     filled = await actuator._fill_select_dropdowns(page)
-    assert filled == 1
-    select_el.select_option.assert_called_once_with(value="no")
+    assert filled == 0
+    select_el.select_option.assert_not_called()
 
 
 def test_answer_question_with_groq_heuristics():

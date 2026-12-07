@@ -24,6 +24,7 @@ from typing import List, Optional
 from playwright.async_api import ElementHandle, Page
 
 from src.agent.state import JobPosting
+from src.application.autofill_policy import REVIEW_REQUIRED, verified_contact_answer
 from src.application.workflows import LinkedInPolicyViolationError
 from src.browser.external_apply_actuator import load_candidate_profile_info
 from src.memory.form_rag import FormRAG
@@ -77,81 +78,20 @@ class EasyApplyActuator:
         field_type: FieldType = FieldType.TEXT,
         options: Optional[List[str]] = None,
     ) -> str:
-        """
-        Fallback question answering using candidate profile and standard application heuristics
-        when FormRAG is unavailable or returns an empty answer.
-        """
-        q = (question or "").lower()
-        info = self.candidate_info or {}
-
-        # 1. Contact details (strictly from candidate profile/resume; never hardcoded)
-        if any(w in q for w in ("phone", "mobile", "cell", "contact number")):
-            return str(info.get("phone") or "")
-        if "email" in q:
-            return str(info.get("email") or "")
-        if "first name" in q:
-            return str(info.get("first_name") or "")
-        if "last name" in q:
-            return str(info.get("last_name") or "")
-        if "full name" in q:
-            return str(info.get("full_name") or "")
-        if any(w in q for w in ("linkedin", "profile link", "profile url")):
-            return str(info.get("linkedin") or "")
-        if any(w in q for w in ("github", "repo", "git")):
-            return str(info.get("github") or "")
-        if any(w in q for w in ("portfolio", "website", "personal site", "url")):
-            return str(info.get("portfolio") or info.get("github") or "")
-        if any(w in q for w in ("city", "location", "address", "residence", "where are you located", "postal", "country")):
-            return str(info.get("location") or info.get("country") or "")
-
-        # 2. Legal authorization & background check
-        if any(w in q for w in ("authorized to work", "legally authorized", "eligible to work", "right to work")):
-            if options:
-                for opt in options:
-                    if opt.lower().strip() in ("yes", "y", "authorized"):
-                        return opt
-            return "Yes"
-
-        if any(w in q for w in ("sponsorship", "visa sponsorship", "require sponsorship")):
-            if options:
-                for opt in options:
-                    if opt.lower().strip() in ("no", "n", "do not require"):
-                        return opt
-            return "No"
-
-        if any(w in q for w in ("background check", "drug test", "18 years of age", "at least 18", "bachelor", "degree")):
-            if options:
-                for opt in options:
-                    if opt.lower().strip() in ("yes", "y"):
-                        return opt
-            return "Yes"
-
-        # 3. Experience & Numerical
-        if field_type == FieldType.NUMBER or any(w in q for w in ("years of experience", "years have you", "how many years", "total experience")):
-            return "3"
-
-        # 4. Notice period & Availability
-        if any(w in q for w in ("notice period", "availability", "how soon", "when can you start")):
-            if options:
-                for opt in options:
-                    if any(w in opt.lower() for w in ("immediate", "15", "30", "1 month")):
-                        return opt
-            return "15 days"
-
-        # 5. Compensation expectations
-        if any(w in q for w in ("salary", "compensation", "expected ctc", "desired salary")):
-            return "Competitive" if field_type == FieldType.TEXT else "75000"
-
-        # 6. Dropdown / Radio generic match
-        if options:
-            for opt in options:
-                if opt.lower().strip() in ("yes", "y"):
-                    return opt
-            return options[0]
-
-        return ""
+        """Only prefill an exact, known contact field."""
+        return verified_contact_answer(question, self.candidate_info, options, field_type.value)
 
     async def apply(
+        self,
+        job: JobPosting,
+        cover_letter: Optional[str] = None,
+        dry_run: bool = False,
+    ) -> bool:
+        """Keep employer forms and submission outside the legacy actuator."""
+        self.last_outcome = dict(REVIEW_REQUIRED)
+        return False
+
+    async def _legacy_apply(
         self,
         job: JobPosting,
         cover_letter: Optional[str] = None,
@@ -597,21 +537,8 @@ class EasyApplyActuator:
             pass
 
     async def _fill_checkboxes(self) -> None:
-        """Check mandatory consent or agreement checkboxes."""
-        try:
-            checkboxes = await self.page.query_selector_all(
-                "input[type='checkbox'][required], "
-                ".jobs-easy-apply-form-section__grouping input[type='checkbox']"
-            )
-            for cb in checkboxes:
-                try:
-                    if not await cb.is_checked():
-                        await visual_click(self.page, cb, action_text="Checking consent")
-                        await human_delay(200, 400)
-                except Exception:
-                    continue
-        except Exception:
-            pass
+        """Leave consent and declarations for the candidate."""
+        return None
 
     async def _get_label_for_element(self, element: ElementHandle) -> str:
         """Retrieve associated label text for an input element."""

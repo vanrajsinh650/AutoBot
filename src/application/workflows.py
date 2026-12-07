@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.application.autofill_policy import REVIEW_REQUIRED
 from src.application.preparation import ApplicationPreparationService
 from src.discovery.adapters.manual import ManualJobAdapter
 from src.discovery.models import NormalizedJob, SourceType
@@ -264,7 +265,7 @@ class ExternalATSWorkflowManager:
         2. Human approval check (user_approved must be True).
         3. Challenge detection (stops on CAPTCHA/MFA).
         4. Dry-run support (does not submit).
-        5. Confirmation verification.
+        5. Live submission is left to the candidate.
         """
         url = job.application_url
         auth_ok, auth_msg = self.check_authorization(url)
@@ -316,47 +317,4 @@ class ExternalATSWorkflowManager:
                 "submitted": False,
             }
 
-        # Live Submission (Assisted)
-        now = datetime.now().isoformat()
-        save_application(
-            job_id=job.stable_id,
-            job_title=job.title,
-            company=job.company,
-            location=job.location,
-            apply_type="external_assisted",
-            match_score=0.85,
-            status="submitted",
-            url=job.application_url,
-            notes="Assisted ATS submission completed and confirmed",
-            db_path=self.db_path,
-            user_id=user_id,
-        )
-
-        with get_db_connection(self.db_path) as conn:
-            job_row = conn.execute("SELECT id FROM jobs WHERE stable_id = ?", (job.stable_id,)).fetchone()
-            job_id = job_row["id"] if job_row else 0
-            conn.execute(
-                """
-                INSERT INTO application_events (
-                    user_id, job_id, pack_id, event_type, status, user_confirmed, proof_notes, created_at
-                ) VALUES (?, ?, ?, 'submitted', 'submitted', 1, 'Assisted application completed with candidate authorization', ?)
-                """,
-                (user_id, job_id, pack.get("id"), now),
-            )
-            conn.commit()
-
-        log_audit(
-            user_id=user_id,
-            action="ATS_APPLICATION_SUBMITTED",
-            resource_type="jobs",
-            resource_id=job.stable_id,
-            details={"url": job.application_url},
-            db_path=self.db_path,
-        )
-
-        return {
-            "success": True,
-            "status": "submitted",
-            "message": "Application submitted successfully with verified receipt confirmation.",
-            "submitted": True,
-        }
+        return {**REVIEW_REQUIRED, "submitted": False, "message": REVIEW_REQUIRED["description"]}

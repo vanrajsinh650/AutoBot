@@ -19,6 +19,7 @@ Automated web navigation mimicking human browser interaction patterns:
 """
 
 import asyncio
+import hashlib
 import os
 import re
 from typing import Any, List, Optional
@@ -597,7 +598,10 @@ class LinkedInNavigator:
                 if match:
                     job_id = match.group(1)
                 else:
-                    job_id = str(abs(hash(url)))
+                    # Stable across processes: builtin hash() is salted per
+                    # interpreter run (PYTHONHASHSEED), which made the same URL
+                    # get a different job_id every restart and broke dedupe.
+                    job_id = "u" + hashlib.blake2b(url.encode("utf-8"), digest_size=8).hexdigest()
 
             if not job_id:
                 return None
@@ -677,19 +681,22 @@ class LinkedInNavigator:
         if not is_matched:
             logger.info(f"[browser]ℹ Role '{job.title}' flagged as {match_reason}; resolving details & authentic direct link for candidate review.")
 
+        # Normalized up-front: the stale-page check further down references these
+        # even when the right-hand panel probe below raises before assigning them.
+        clean_job_title = (job.title or "").strip().lower()
+        clean_company = (job.company or "").strip().lower()
+
         # 1. First check if details for THIS specific job are already rendered in the right-hand panel
         try:
             panel_title_el = await self.page.query_selector(
                 ".jobs-unified-top-card__job-title, .job-details-jobs-unified-top-card__job-title, .job-view-layout h1, .jobs-search__job-details h1, .topcard__title"
             )
             panel_title = (await panel_title_el.inner_text()).strip().lower() if panel_title_el else ""
-            clean_job_title = job.title.strip().lower()
 
             panel_company_el = await self.page.query_selector(
                 ".jobs-unified-top-card__company-name, .topcard__org-name-link, .job-details-jobs-unified-top-card__company-name, .topcard__flavor, .base-search-card__subtitle, .top-card-layout__first-sub-headline a, a.topcard__org-name-link"
             )
             panel_company = (await panel_company_el.inner_text()).strip().lower() if panel_company_el else ""
-            clean_company = job.company.strip().lower()
 
             # Company MUST be explicitly present and match. Never assume match if company element is missing!
             company_matches = bool(panel_company and clean_company and (clean_company in panel_company or panel_company in clean_company))

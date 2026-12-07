@@ -525,6 +525,19 @@ _EVAL_FIT_CACHE: Dict[str, float] = {}
 _RESUME_MATCH_CACHE: Dict[str, tuple[bool, str]] = {}
 
 
+def _safe_http_url(url: Any) -> str:
+    """Return the URL only if it is a plain http(s) link; otherwise "".
+
+    SQLite's dynamic typing lets any text land in URL columns (legacy rows,
+    manual imports). These values are later rendered into dashboard hrefs,
+    so javascript:/data: payloads must never be emitted from this layer.
+    """
+    if not url or not isinstance(url, str):
+        return ""
+    stripped = url.strip()
+    return stripped if stripped.lower().startswith(("http://", "https://")) else ""
+
+
 def get_apply_portals(
     user_id: int,
     platform_category: Optional[str] = None,
@@ -672,8 +685,14 @@ def get_apply_portals(
 
         # 2. Match score computation & verification
         raw_score = row_dict.get("match_score")
-        if raw_score is not None and float(raw_score) > 0:
-            computed_score = round(float(raw_score), 2)
+        try:
+            raw_score_val = float(raw_score) if raw_score is not None else None
+        except (TypeError, ValueError):
+            # SQLite dynamic typing can store non-numeric text in REAL columns
+            # (legacy/manual rows); treat anything unparsable as "no stored score".
+            raw_score_val = None
+        if raw_score_val is not None and raw_score_val > 0:
+            computed_score = round(raw_score_val, 2)
         else:
             fit_key = f"{user_id}:{job_key}:{title}:{company}"
             if fit_key in _EVAL_FIT_CACHE:
@@ -782,17 +801,17 @@ def get_apply_portals(
                 if m_src:
                     linkedin_url = f"https://www.linkedin.com/jobs/view/{m_src.group(1)}/"
                 else:
-                    linkedin_url = str(raw.get("source_url"))
+                    linkedin_url = _safe_http_url(raw.get("source_url"))
             elif app_url and any(li in app_url.lower() for li in ("linkedin.com", "lnkd.in")):
                 m_app = re.search(r"(\d{6,15})", app_url)
                 if m_app:
                     linkedin_url = f"https://www.linkedin.com/jobs/view/{m_app.group(1)}/"
                 else:
-                    linkedin_url = app_url
+                    linkedin_url = _safe_http_url(app_url)
 
-        final_apply_url = app_url
+        final_apply_url = _safe_http_url(app_url)
         if is_easy:
-            final_apply_url = linkedin_url or app_url
+            final_apply_url = linkedin_url or final_apply_url
 
         from src.browser.company_careers_resolver import public_form_url
         direct_form = None if is_easy else next(

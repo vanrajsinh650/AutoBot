@@ -4,12 +4,12 @@ Web Dashboard Server for AutoBot v2.
 
 import os
 from pathlib import Path
+from typing import Any
+
 from aiohttp import web
 
 from src.web.routes import (
     add_source_handler,
-    apply_direct_link_handler,
-    apply_portals_bot_handler,
     approve_application_pack_handler,
     auth_login_handler,
     auth_logout_handler,
@@ -56,9 +56,7 @@ from src.web.routes import (
     save_config_handler,
     search_live_handler,
     sse_logs_stream,
-    start_run,
     stop_run,
-    submit_external_application_handler,
     update_application_status_handler,
     update_candidate_profile_handler,
     update_preferences_handler,
@@ -80,6 +78,7 @@ PUBLIC_EXACT_PATHS = {
 
 # Typed aiohttp keys to prevent NotAppKeyWarning
 SCHEDULER_KEY: Any = web.AppKey("discovery_scheduler", object) if hasattr(web, "AppKey") else "discovery_scheduler"
+STORAGE_CONN_FACTORY_KEY: Any = web.AppKey("storage_conn_factory", object) if hasattr(web, "AppKey") else "storage_conn_factory"
 USER_ID_KEY: Any = web.RequestKey("user_id", object) if hasattr(web, "RequestKey") else "user_id"
 USER_EMAIL_KEY: Any = web.RequestKey("user_email", object) if hasattr(web, "RequestKey") else "user_email"
 SESSION_KEY: Any = web.RequestKey("session", object) if hasattr(web, "RequestKey") else "session"
@@ -178,10 +177,130 @@ async def _stop_scheduler(app: web.Application) -> None:
         await scheduler.stop()
 
 
+async def review_only_handler(_request: web.Request) -> web.Response:
+    """Legacy application endpoints cannot run browser automation."""
+    return web.json_response(
+        {
+            "error": "Auto-apply is disabled. Prepare a draft, then open the employer form and submit it yourself.",
+            "code": "REVIEW_ONLY",
+        },
+        status=409,
+    )
+
+
+# ── Staging vertical slice (opt-in Postgres backend) ───────────────
+# These routes exist only when AUTOBOT_STORAGE_BACKEND=postgres. They are
+# review-only: they enqueue/read durable draft queue items and never contact
+# employers, browsers, or LLM providers.
+
+async def _init_staging_storage(app: web.Application) -> None:
+    """Validate staging connectivity and apply versioned migrations at startup."""
+    from src.storage.staging import staging_enabled
+
+    if not staging_enabled():
+        return
+
+    from src.storage.staging import get_pg_connection, init_staging_schema
+
+    conn = get_pg_connection()
+    try:
+        init_staging_schema(conn)
+    finally:
+        conn.close()
+    app[STORAGE_CONN_FACTORY_KEY] = get_pg_connection
+    logger.info("Staging storage backend active (Postgres); staging draft routes enabled.")
+
+
+def _staging_conn_factory(request: web.Request):
+    factory = request.app.get(STORAGE_CONN_FACTORY_KEY)
+    if factory is None:
+        raise web.HTTPServiceUnavailable(
+            reason="Staging storage backend is not active (set AUTOBOT_STORAGE_BACKEND=postgres)."
+        )
+    return factory()
+
+
+async def staging_enqueue_draft_handler(request: web.Request) -> web.Response:
+    """
+    Enqueue a durable draft request for the authenticated candidate.
+
+    The user context is derived server-side by the auth middleware (session
+    token), never from the request body. Idempotent on
+    (user, job, profile version, draft type).
+    """
+    from src.storage.draft_queue import enqueue_draft
+
+    user_id = request[USER_ID_KEY]
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body."}, status=400)
+
+    job_stable_id = str(body.get("job_stable_id") or "").strip()
+    if not job_stable_id:
+        return web.json_response({"error": "job_stable_id is required."}, status=400)
+
+    draft_type = str(body.get("draft_type") or "cover_letter").strip() or "cover_letter"
+    profile_version = str(body.get("profile_version") or "1").strip() or "1"
+    payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+
+    conn = _staging_conn_factory(request)
+    try:
+        result = enqueue_draft(
+            conn,
+            user_id=user_id,
+            job_stable_id=job_stable_id,
+            draft_type=draft_type,
+            profile_version=profile_version,
+            request_payload=payload,
+        )
+    finally:
+        conn.close()
+
+    status = 201 if result["status"] == "queued" else 200
+    return web.json_response(result, status=status)
+
+
+async def staging_list_drafts_handler(request: web.Request) -> web.Response:
+    """List the authenticated candidate's own queue items (never others')."""
+    from src.storage.draft_queue import list_user_queue
+
+    user_id = request[USER_ID_KEY]
+    conn = _staging_conn_factory(request)
+    try:
+        items = list_user_queue(conn, user_id)
+    finally:
+        conn.close()
+    return web.json_response({"items": items})
+
+
+async def staging_get_draft_handler(request: web.Request) -> web.Response:
+    """Read one of the authenticated candidate's drafts back (user-scoped)."""
+    from src.storage.draft_queue import get_draft_result
+
+    user_id = request[USER_ID_KEY]
+    try:
+        queue_id = int(request.match_info["queue_id"])
+    except (KeyError, ValueError):
+        return web.json_response({"error": "queue_id must be an integer."}, status=400)
+
+    conn = _staging_conn_factory(request)
+    try:
+        result = get_draft_result(conn, user_id=user_id, queue_id=queue_id)
+    finally:
+        conn.close()
+
+    if result is None:
+        # Not found OR belongs to another candidate — same response (no oracle).
+        return web.json_response({"error": "Draft not found."}, status=404)
+    return web.json_response(result)
+
+
 def create_app() -> web.Application:
     """Build and configure the aiohttp Application instance with centralized auth middleware."""
     app = web.Application(middlewares=[cache_control_middleware, auth_middleware])
     app.on_startup.append(_start_scheduler)
+    app.on_startup.append(_init_staging_storage)
     app.on_cleanup.append(_stop_scheduler)
 
     # ── Legacy & Telemetry API Routes ─────────────────────────────
@@ -196,9 +315,9 @@ def create_app() -> web.Application:
     app.router.add_get("/api/apply-portals", get_apply_portals_handler)
     app.router.add_post("/api/apply-portals/delete", delete_portals_handler)
     app.router.add_delete("/api/apply-portals/delete", delete_portals_handler)
-    app.router.add_post("/api/portals/apply", apply_portals_bot_handler)
-    app.router.add_post("/api/portals/apply-direct", apply_direct_link_handler)
-    app.router.add_post("/api/application/direct-apply", apply_direct_link_handler)
+    app.router.add_post("/api/portals/apply", review_only_handler)
+    app.router.add_post("/api/portals/apply-direct", review_only_handler)
+    app.router.add_post("/api/application/direct-apply", review_only_handler)
     app.router.add_get("/api/proofs/{filename}", get_proof_handler)
     app.router.add_get("/api/learned-qa", get_learned_qa_handler)
     app.router.add_post("/api/learned-qa", save_learned_qa_handler)
@@ -209,7 +328,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/profile", get_profile_handler)
     app.router.add_post("/api/upload", upload_resume_handler)
     app.router.add_post("/api/upload-resume", upload_resume_handler)
-    app.router.add_post("/api/run", start_run)
+    app.router.add_post("/api/run", review_only_handler)
     app.router.add_post("/api/search/live", search_live_handler)
     app.router.add_post("/api/stop", stop_run)
     app.router.add_post("/api/logout", logout_handler)
@@ -248,7 +367,7 @@ def create_app() -> web.Application:
     # ── Application Preparation & Workflow Routes ─────────────────
     app.router.add_post("/api/application/prepare", prepare_application_handler)
     app.router.add_post("/api/application/approve", approve_application_pack_handler)
-    app.router.add_post("/api/application/submit-external", submit_external_application_handler)
+    app.router.add_post("/api/application/submit-external", review_only_handler)
     app.router.add_post("/api/application/confirm-linkedin", confirm_linkedin_submission_handler)
     app.router.add_get("/api/application/download/{pack_id}", download_application_pack_handler)
 
@@ -257,6 +376,14 @@ def create_app() -> web.Application:
     app.router.add_post("/api/tracker/status", update_application_status_handler)
     app.router.add_get("/api/privacy/audit-logs", get_audit_logs_handler)
     app.router.add_post("/api/privacy/delete-account", delete_account_handler)
+
+    # ── Staging Vertical Slice (opt-in; registered only when enabled) ──
+    from src.storage.staging import staging_enabled
+
+    if staging_enabled():
+        app.router.add_post("/api/staging/drafts", staging_enqueue_draft_handler)
+        app.router.add_get("/api/staging/drafts", staging_list_drafts_handler)
+        app.router.add_get("/api/staging/drafts/{queue_id}", staging_get_draft_handler)
 
     # ── Static & Frontend Assets ──────────────────────────────────
     app.router.add_get("/", index_handler)

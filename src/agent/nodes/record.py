@@ -15,7 +15,7 @@ The record node commits transactional history to SQLite and updates the audit lo
 """
 
 from datetime import datetime
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from src.agent.state import AgentState, ApplicationOutcome, ApplicationResult
 from src.storage.db import get_db_path, save_application
@@ -27,8 +27,9 @@ class RecordNode:
     Persists application outcomes to SQLite and maintains the in-memory execution history.
     """
 
-    def __init__(self, db_path: Optional[str] = None):
+    def __init__(self, db_path: Optional[str] = None, user_id: int = 1):
         self.db_path = db_path or get_db_path()
+        self.user_id = user_id
 
     def __call__(self, state: AgentState) -> Dict[str, Any]:
         current_job = state.get("current_job")
@@ -79,6 +80,7 @@ class RecordNode:
             url=current_job.url,
             notes=reason,
             db_path=self.db_path,
+            user_id=self.user_id,
         )
 
         # ── 3. Append to Audit History ────────────────────────────────

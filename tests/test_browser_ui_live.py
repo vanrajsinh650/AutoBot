@@ -1,18 +1,56 @@
+"""
+Live browser UI verification for the Mission Control dashboard.
+
+Requires a running AutoBot web server on http://127.0.0.1:8000.
+Marked 'live_integration' and auto-skipped when the server is unreachable,
+so it never breaks offline test collection or CI runs.
+"""
+
 import asyncio
+import os
+import socket
+import tempfile
 from pathlib import Path
-from playwright.async_api import async_playwright
 
-ARTIFACTS_DIR = Path("/home/vanrajsinh/.gemini/antigravity/brain/3bf639a0-89ed-4164-aa5c-e07164b5a316")
+import pytest
 
-async def run_live_browser_tests():
-    print("🚀 Starting automated browser UI testing on http://127.0.0.1:8000 ...")
+pytestmark = pytest.mark.live_integration
+
+DASHBOARD_URL = os.environ.get("AUTOBOT_DASHBOARD_URL", "http://127.0.0.1:8000")
+
+# Screenshots go to a local artifacts dir; override with AUTOBOT_UI_ARTIFACTS_DIR.
+if os.environ.get("AUTOBOT_UI_ARTIFACTS_DIR"):
+    ARTIFACTS_DIR = Path(os.environ["AUTOBOT_UI_ARTIFACTS_DIR"])
+else:
+    ARTIFACTS_DIR = Path(tempfile.gettempdir()) / "autobot_ui_artifacts"
+
+
+def _server_reachable(url: str) -> bool:
+    """Return True if the dashboard TCP port accepts connections."""
+    try:
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        with socket.create_connection((host, port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+async def run_live_browser_tests(page_url: str = DASHBOARD_URL):
+    from playwright.async_api import async_playwright
+
+    print(f"🚀 Starting automated browser UI testing on {page_url} ...")
+    ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)
         context = await browser.new_context(viewport={"width": 1400, "height": 900})
         page = await context.new_page()
 
         # Step 1: Navigate to Dashboard
-        await page.goto("http://127.0.0.1:8000", wait_until="domcontentloaded")
+        await page.goto(page_url, wait_until="domcontentloaded")
         await page.wait_for_timeout(1000)
         print("✓ Page loaded.")
 
@@ -27,7 +65,7 @@ async def run_live_browser_tests():
         nav_btn = await page.query_selector("#nav-apply-portals")
         assert nav_btn is not None, "Navigation button #nav-apply-portals not found!"
         await nav_btn.click()
-        
+
         # Wait for portal cards to load from API
         await page.wait_for_selector(".portal-card", timeout=45000)
         print("✓ Portal cards loaded from API.")
@@ -81,12 +119,12 @@ async def run_live_browser_tests():
                 if is_vis:
                     greenhouse_has_linkedin_btn = True
                     print(f"⚠ Card '{card_title}' unexpectedly has a visible LinkedIn button!")
-            
+
             # Verify required action buttons exist
             apply_form_btn = await card.query_selector("a:has-text('Apply Form')")
             apply_bot_btn = await card.query_selector("button.btn-apply-single")
             details_btn = await card.query_selector("button.btn-view-desc")
-            
+
             assert apply_form_btn is not None, f"Card '{card_title}' missing 'Apply Form ↗' button!"
             assert apply_bot_btn is not None, f"Card '{card_title}' missing 'Apply ⚡' button!"
             assert details_btn is not None, f"Card '{card_title}' missing 'View Details' button!"
@@ -101,7 +139,7 @@ async def run_live_browser_tests():
         assert first_desc_btn is not None, "View Details button not found on first card!"
         await first_desc_btn.click()
         await page.wait_for_timeout(1000)
-        
+
         modal = await page.query_selector("#job-modal-overlay")
         is_modal_vis = await modal.is_visible() if modal else False
         print(f"✓ Job Details Modal opened: visible={is_modal_vis}")
@@ -127,4 +165,17 @@ async def run_live_browser_tests():
         await browser.close()
         print("🎉 ALL BROWSER UI VERIFICATION TESTS PASSED SUCCESSFULLY!")
 
-asyncio.run(run_live_browser_tests())
+
+@pytest.mark.asyncio
+async def test_live_browser_ui():
+    """Live UI verification; skipped automatically when the dashboard is down."""
+    if not _server_reachable(DASHBOARD_URL):
+        pytest.skip(f"AutoBot dashboard not reachable at {DASHBOARD_URL}; skipping live UI test.")
+    await run_live_browser_tests()
+
+
+if __name__ == "__main__":
+    # Allow direct execution: python tests/test_browser_ui_live.py
+    if not _server_reachable(DASHBOARD_URL):
+        raise SystemExit(f"Dashboard not reachable at {DASHBOARD_URL}. Start it with: python main.py --ui")
+    asyncio.run(run_live_browser_tests())

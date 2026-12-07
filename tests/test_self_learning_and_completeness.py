@@ -3,13 +3,11 @@ Systematic end-to-end verification tests for:
 1. 100% scraped portal delivery (no 100-item dashboard truncation & underscore seniority fix).
 2. Confidence-gated form resolution (never guessing options[0] on unknown questions).
 3. Self-learning Q&A rules persisted in SQLite & reused automatically in both ExternalApplyActuator & FormRAG.
-4. Real Chromium end-to-end proof: AutoBot stops before submit on an unknown question, captures a
-   proof screenshot + pending question record, learns the user's answer via the Web API, and
-   autonomously completes submission on re-run.
+4. Real Chromium end-to-end proof: the review-only actuator never opens the employer form or
+   submits — apply() returns REVIEW_ONLY and the candidate reviews the draft and submits manually.
 """
 
 import json
-from pathlib import Path
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
@@ -29,7 +27,6 @@ from src.memory.models import FieldType
 from src.storage.db import (
     find_learned_qa_answer,
     get_apply_portals,
-    get_pending_form_questions,
     init_db,
     save_learned_qa_rule,
     save_scraped_job,
@@ -178,21 +175,20 @@ async def test_web_learned_qa_api_roundtrip(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_real_chromium_stop_on_unknown_question_teach_and_resubmit(tmp_path, monkeypatch):
+async def test_real_chromium_review_only_never_submits_unknown_question_form(tmp_path, monkeypatch):
     """
-    Real Playwright Chromium E2E proof:
+    Real Playwright Chromium E2E proof of the review-only contract:
     1. Form has contact fields + resume upload + brand new unknown required dropdown.
-    2. Run 1 (no learned rule): AutoBot fills known fields, refuses to guess options[0],
-       stops BEFORE clicking Submit, captures a proof screenshot, and stores pending question in DB.
-    3. User teaches AutoBot ("None Required") via learned Q&A memory.
-    4. Run 2: AutoBot applies learned rule, submits cleanly, and verifies thank-you confirmation!
+    2. apply() is review-only: it returns False with reason_code REVIEW_ONLY, opens no
+       browser page, and the portal server records zero submissions - even when the form
+       contains an unknown required question.
+    3. There is no teach-and-resubmit phase: auto-submission stays disabled and the
+       candidate reviews the draft and submits manually on the employer's site.
     """
     from playwright.async_api import async_playwright
 
-    db_file = str(tmp_path / "e2e_self_learn.db")
-    proof_dir = tmp_path / "proofs"
+    db_file = str(tmp_path / "e2e_review_only.db")
     monkeypatch.setenv("AUTOBOT_DB_PATH", db_file)
-    monkeypatch.setattr("src.browser.proof_audit.PROOF_DIR", proof_dir)
     monkeypatch.setattr("src.browser.groq_form_assistant.call_groq_json", lambda *args, **kwargs: None)
     init_db(db_file)
 
@@ -295,37 +291,12 @@ async def test_real_chromium_stop_on_unknown_question_teach_and_resubmit(tmp_pat
                 is_easy_apply=False,
             )
 
-            # Run 1: Must STOP before submit and capture proof screenshot
-            res1 = await actuator.apply(job=job, dry_run=False)
-            assert res1 is False
-            assert len(submissions) == 0, "AutoBot must NOT submit when an unknown required question is present!"
-            assert actuator.last_outcome["reason_code"] == "NEEDS_USER_INPUT"
-            shot1_name = Path(actuator.last_outcome["proof_screenshot"]).name
-            assert (proof_dir / shot1_name).is_file()
-
-            pending = get_pending_form_questions(user_id=1, job_id="e2e_clearance_01", status="pending", db_path=db_file)
-            assert len(pending) == 1
-            assert "top secret" in pending[0]["question_text"].lower()
-            assert "No Clearance Held" in pending[0]["options"]
-
-            # Teach AutoBot user's instruction
-            save_learned_qa_rule(
-                user_id=1,
-                question_pattern=pending[0]["question_text"],
-                user_answer="No Clearance Held",
-                field_type="select",
-                options=pending[0]["options"],
-                db_path=db_file,
-            )
-
-            # Run 2: Must recall learned rule, submit cleanly, and pass verification!
-            res2 = await actuator.apply(job=job, dry_run=False)
-            assert res2 is True
-            assert len(submissions) == 1
-            assert submissions[0]["first_name"] == "Vanraj"
-            assert submissions[0]["clearance"] == "none_required"
-            assert actuator.last_outcome["status"] == "applied"
-            assert Path(actuator.last_outcome["proof_screenshot"]).name.endswith("_confirmed.png")
+            # Review-only: apply() must refuse to touch the employer form at all.
+            res = await actuator.apply(job=job, dry_run=False)
+            assert res is False
+            assert actuator.last_outcome["reason_code"] == "REVIEW_ONLY"
+            assert len(submissions) == 0, "AutoBot must NEVER submit on the employer's site!"
+            assert len(context.pages) == 0, "Review-only actuator must not open any browser page."
 
             await browser.close()
     finally:
