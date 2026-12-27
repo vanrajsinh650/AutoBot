@@ -124,8 +124,13 @@ async def test_api_jobs_pagination_and_filter(client: TestClient, auth_headers: 
 
 
 @pytest.mark.asyncio
-async def test_api_config_get_and_save(client: TestClient, auth_headers: dict):
-    """Verify /api/config GET and POST roundtrip."""
+async def test_api_config_get_and_save(client: TestClient, auth_headers: dict, tmp_path, monkeypatch):
+    """Verify config roundtrip without rewriting the developer's config.yaml."""
+    from src.api.platform import system
+
+    temp_config = tmp_path / "config.yaml"
+    temp_config.write_bytes(system.resolve_path("config.yaml").read_bytes())
+    monkeypatch.setattr(system, "resolve_path", lambda _path: temp_config)
     # 1. GET
     resp = await client.get("/api/config", headers=auth_headers)
     assert resp.status == 200
@@ -741,7 +746,77 @@ async def test_api_open_job_form_and_resolve_apply_url(client: TestClient, monke
     assert resp_mm.status == 404
     assert "Location" not in resp_mm.headers
 
+    # Browser navigation (Accept: text/html) gets a readable HTML 404 recovery page.
+    resp_html = await client.get(
+        "/api/jobs/cyient_broken_root/open-form",
+        headers={"Accept": "text/html"},
+        allow_redirects=False,
+    )
+    assert resp_html.status == 404
+    assert "Location" not in resp_html.headers
+    assert "text/html" in resp_html.headers.get("Content-Type", "")
+    assert "Application link unavailable" in await resp_html.text()
 
 
+@pytest.mark.asyncio
+async def test_api_discovery_alerts_rejects_empty_payload(client: TestClient, auth_headers: dict):
+    """Empty job alert submissions return a clear 400 error."""
+    resp = await client.post("/api/discovery/alerts", json={"keywords": "", "country": ""}, headers=auth_headers)
+    assert resp.status == 400
+    data = await resp.json()
+    assert "keywords or a country" in data.get("error", "").lower()
 
 
+def test_missing_profile_fields_do_not_break_scoring_or_drafts(isolated_test_database):
+    """Missing/null profile fields produce clean drafts and deterministic scores without crashes."""
+    from src.application.preparation import ApplicationPreparationService
+    from src.discovery.models import NormalizedJob, SourceType
+    from src.matching.scorer import DeterministicFitScorer, JobRequirementsExtracted
+    from src.storage.db import save_candidate_profile
+
+    save_candidate_profile(1, {"full_name": "", "technical_skills": []}, db_path=isolated_test_database)
+
+    breakdown = DeterministicFitScorer.calculate_score(
+        candidate_profile={
+            "full_name": None,
+            "headline": None,
+            "technical_skills": None,
+            "primary_skills": None,
+            "secondary_skills": None,
+            "experience": None,
+            "education": None,
+        },
+        candidate_preferences={"target_roles": None},
+        job_title="Python Developer",
+        job_reqs=JobRequirementsExtracted(required_skills=["Python"], responsibilities=["Build APIs"]),
+    )
+    assert breakdown.overall_score >= 0.0
+
+    job = NormalizedJob(
+        stable_id="test:missing-profile:1",
+        source_name="Fixture",
+        source_type=SourceType.LEVER,
+        title="Backend Developer",
+        company="Example Corp",
+        description="Build reliable services.",
+        application_url="https://jobs.lever.co/example/1",
+    )
+    pack = ApplicationPreparationService(isolated_test_database).prepare_application_pack(1, job)
+    assert "expertise in ." not in pack["tailored_resume_summary"]
+    assert "utilizing ," not in pack["cover_letter"]
+    assert "competencies: ." not in pack["job_match_explanation"]
+
+
+def test_env_example_parses_cleanly_for_beta_onboarding():
+    """Verify .env.example parses cleanly without inline comment artifacts."""
+    from pathlib import Path
+    from dotenv import dotenv_values
+
+    env_path = Path(__file__).resolve().parents[1] / ".env.example"
+    parsed = dotenv_values(env_path)
+    assert parsed.get("AUTOBOT_STORAGE_BACKEND") == "sqlite"
+    assert parsed.get("EMBEDDINGS_PROVIDER") == "local"
+    assert parsed.get("AUTOBOT_ENABLE_DRAFT_LLM") == "0"
+    for key, val in parsed.items():
+        if val is not None:
+            assert "#" not in val, f"Unexpected inline comment in {key}={val!r}"

@@ -31,13 +31,9 @@ apply:
     willing_to_relocate: 'Yes'
     work_authorization: 'Yes'
     sponsorship_required: 'No'
-    cover_letter: 'I am excited to apply for this role. I bring strong technical
-
-      skills and a passion for building impactful software. I look
-
-      forward to contributing to your team.
-
-      '
+    cover_letter: I am excited to apply for this role. I bring strong technical skills
+      and a passion for building impactful software. I look forward to contributing
+      to your team.
     years_experience: 1
     visa_sponsorship: false
 blacklist:
@@ -62,7 +58,21 @@ agent:
   delay_between_jobs: 5
 browser:
   headless: false
-  slow_mo: 50
-  viewport_width: 1280
-  viewport_height: 800
+  slow_mo: 150
+  viewport_width: 1440
+  viewport_height: 900
   cookie_policy: hide_banner
+anti_detection:
+  enabled: true
+  fresh_profile_per_job: true
+  rotate_user_agent: true
+  canvas_noise: true
+  webgl_noise: true
+  hide_webdriver: true
+  simulate_mouse_movement: true
+  random_pause_range:
+  - 2000
+  - 6000
+  proxy: ''
+  proxy_user: ''
+  proxy_pass: ''

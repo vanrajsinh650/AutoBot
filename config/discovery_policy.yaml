@@ -1,0 +1,39 @@
+# AutoBot Universal ATS Discovery & Direct Application Policy
+budget:
+  monthly_paid_limit_usd: 0.0
+  allow_paid_requests: false
+
+discovery:
+  free_sources_first: true
+  shared_url_cache: true
+  shared_board_registry: true
+  skip_known_boards: true
+  max_redirects: 5
+  request_timeout_seconds: 20
+
+verification:
+  strict_ats_form_only: true
+  allow_aggregator_apply: false
+  verify_employer_identity: true
+  allow_unverified_jobs: false
+  publishable_states:
+    - FORM_VERIFIED
+    - FORM_EMBEDDED
+  separate_auth_states:
+    - AUTH_REQUIRED
+    - SESSION_REQUIRED
+
+deduplication:
+  exact_identity_matching: true
+  fuzzy_candidate_matching: true
+  fuzzy_similarity_threshold: 0.86
+  auto_merge_ambiguous_jobs: false
+
+scheduling_seconds:
+  high_priority_ats_boards: 1800
+  normal_ats_boards: 21600
+  low_activity_boards: 172800
+  job_datasets: 86400
+  common_crawl: 2592000
+  company_discovery: 86400
+  company_enrichment: 2592000

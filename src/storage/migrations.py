@@ -10,8 +10,23 @@ from typing import Optional
 from src.utils.logger import logger
 
 
+CURRENT_SCHEMA_VERSION = 11
+
+
 def run_migrations(conn: sqlite3.Connection) -> None:
     """Run all schema migrations idempotently against the given connection."""
+    # Fast read-only check before acquiring any SQLite write lock across concurrent processes
+    try:
+        has_ver = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = ? LIMIT 1",
+            (CURRENT_SCHEMA_VERSION,),
+        ).fetchone()
+        if has_ver:
+            conn.execute("PRAGMA foreign_keys = ON")
+            return
+    except sqlite3.OperationalError:
+        pass
+
     conn.execute("PRAGMA foreign_keys = ON")
 
     # 1. Migration tracking table
@@ -506,5 +521,425 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_applications_job_id ON applications(job_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(status)")
 
+    # ── Phase 1 Universal ATS Discovery & Canonical Identity Tables ────────
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS companies (
+            id              TEXT PRIMARY KEY,
+            canonical_name  TEXT NOT NULL,
+            normalized_name TEXT NOT NULL,
+            primary_domain  TEXT NOT NULL DEFAULT '',
+            website_url     TEXT NOT NULL DEFAULT '',
+            metadata_json   TEXT NOT NULL DEFAULT '{}',
+            created_at      TEXT NOT NULL,
+            updated_at      TEXT NOT NULL,
+            UNIQUE(normalized_name, primary_domain)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_companies_domain ON companies(primary_domain)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS company_aliases (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id    TEXT NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+            alias_name    TEXT NOT NULL DEFAULT '',
+            alias_domain  TEXT NOT NULL DEFAULT '',
+            created_at    TEXT NOT NULL,
+            UNIQUE(alias_name, alias_domain)
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ats_boards (
+            id               TEXT PRIMARY KEY,
+            company_id       TEXT REFERENCES companies(id) ON DELETE SET NULL,
+            provider         TEXT NOT NULL,
+            tenant_key       TEXT NOT NULL,
+            career_site_key  TEXT NOT NULL DEFAULT 'default',
+            board_url        TEXT NOT NULL DEFAULT '',
+            api_url          TEXT NOT NULL DEFAULT '',
+            status           TEXT NOT NULL DEFAULT 'active',
+            last_verified_at TEXT NOT NULL DEFAULT '',
+            created_at       TEXT NOT NULL,
+            UNIQUE(provider, tenant_key, career_site_key)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ats_boards_provider ON ats_boards(provider, tenant_key)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS board_aliases (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            board_id    TEXT NOT NULL REFERENCES ats_boards(id) ON DELETE CASCADE,
+            alias_url   TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            UNIQUE(alias_url)
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS canonical_jobs (
+            job_id             TEXT PRIMARY KEY,
+            company_id         TEXT REFERENCES companies(id) ON DELETE SET NULL,
+            board_id           TEXT REFERENCES ats_boards(id) ON DELETE SET NULL,
+            ats_provider       TEXT NOT NULL DEFAULT 'custom_website',
+            ats_tenant         TEXT NOT NULL DEFAULT '',
+            ats_job_id         TEXT NOT NULL DEFAULT '',
+            requisition_id     TEXT DEFAULT '',
+            title              TEXT NOT NULL,
+            location           TEXT NOT NULL DEFAULT '',
+            country            TEXT NOT NULL DEFAULT '',
+            workplace_type     TEXT NOT NULL DEFAULT 'on-site',
+            employment_type    TEXT NOT NULL DEFAULT 'full-time',
+            description        TEXT NOT NULL DEFAULT '',
+            description_status TEXT NOT NULL DEFAULT 'PENDING',
+            job_url            TEXT NOT NULL DEFAULT '',
+            apply_url          TEXT NOT NULL DEFAULT '',
+            application_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+            job_status         TEXT NOT NULL DEFAULT 'OPEN',
+            source_count       INTEGER NOT NULL DEFAULT 1,
+            legacy_job_id      INTEGER,
+            discovered_at      TEXT NOT NULL,
+            verified_at        TEXT NOT NULL DEFAULT '',
+            updated_at         TEXT NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_jobs_status ON canonical_jobs(application_status, job_status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_jobs_company ON canonical_jobs(company_id, title)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS job_identities (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id              TEXT NOT NULL REFERENCES canonical_jobs(job_id) ON DELETE CASCADE,
+            identity_namespace  TEXT NOT NULL,
+            identity_value      TEXT NOT NULL,
+            created_at          TEXT NOT NULL,
+            UNIQUE(identity_namespace, identity_value)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_job_identities_job ON job_identities(job_id)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS job_aliases (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id          TEXT NOT NULL REFERENCES canonical_jobs(job_id) ON DELETE CASCADE,
+            alias_url       TEXT NOT NULL,
+            normalized_url  TEXT NOT NULL,
+            url_kind        TEXT NOT NULL DEFAULT 'posting',
+            created_at      TEXT NOT NULL,
+            UNIQUE(normalized_url)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_job_aliases_job ON job_aliases(job_id)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS application_forms (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id              TEXT NOT NULL REFERENCES canonical_jobs(job_id) ON DELETE CASCADE,
+            form_url            TEXT NOT NULL,
+            normalized_form_url TEXT NOT NULL,
+            provider            TEXT NOT NULL DEFAULT 'custom_website',
+            form_kind           TEXT NOT NULL DEFAULT 'external',
+            verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+            employer_verified   INTEGER NOT NULL DEFAULT 0,
+            job_id_verified     INTEGER NOT NULL DEFAULT 0,
+            evidence_json       TEXT NOT NULL DEFAULT '{}',
+            verified_at         TEXT NOT NULL DEFAULT '',
+            UNIQUE(job_id, normalized_form_url)
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS canonical_job_sources (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id            TEXT NOT NULL REFERENCES canonical_jobs(job_id) ON DELETE CASCADE,
+            source_id         TEXT NOT NULL,
+            source_record_id  TEXT NOT NULL,
+            raw_url           TEXT NOT NULL DEFAULT '',
+            observed_at       TEXT NOT NULL,
+            metadata_json     TEXT NOT NULL DEFAULT '{}',
+            UNIQUE(source_id, source_record_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cjs_job ON canonical_job_sources(job_id)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS discovery_candidates (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id           TEXT NOT NULL,
+            source_record_id    TEXT NOT NULL,
+            company_name        TEXT NOT NULL DEFAULT '',
+            company_domain      TEXT NOT NULL DEFAULT '',
+            title               TEXT NOT NULL DEFAULT '',
+            raw_url             TEXT NOT NULL DEFAULT '',
+            apply_url_hint      TEXT NOT NULL DEFAULT '',
+            ats_provider_hint   TEXT NOT NULL DEFAULT '',
+            ats_job_id_hint     TEXT NOT NULL DEFAULT '',
+            requisition_id_hint TEXT NOT NULL DEFAULT '',
+            signal_kind         TEXT NOT NULL DEFAULT 'job_posting',
+            status              TEXT NOT NULL DEFAULT 'pending',
+            canonical_job_id    TEXT DEFAULT '',
+            payload_json        TEXT NOT NULL DEFAULT '{}',
+            created_at          TEXT NOT NULL,
+            UNIQUE(source_id, source_record_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dc_status ON discovery_candidates(status)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS verification_history (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id           TEXT NOT NULL,
+            target_url       TEXT NOT NULL,
+            previous_status  TEXT NOT NULL DEFAULT '',
+            new_status       TEXT NOT NULL,
+            http_status      INTEGER DEFAULT 0,
+            reason           TEXT NOT NULL DEFAULT '',
+            checked_at       TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS crawl_tasks (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_type   TEXT NOT NULL,
+            target_key  TEXT NOT NULL,
+            target_url  TEXT NOT NULL DEFAULT '',
+            priority    INTEGER NOT NULL DEFAULT 50,
+            status      TEXT NOT NULL DEFAULT 'pending',
+            attempts    INTEGER NOT NULL DEFAULT 0,
+            next_run_at TEXT NOT NULL DEFAULT '',
+            last_error  TEXT NOT NULL DEFAULT '',
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            UNIQUE(task_type, target_key)
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS source_registry (
+            source_id             TEXT PRIMARY KEY,
+            name                  TEXT NOT NULL,
+            category              TEXT NOT NULL,
+            license               TEXT NOT NULL DEFAULT '',
+            commercial_allowed    INTEGER NOT NULL DEFAULT 1,
+            requires_credentials  INTEGER NOT NULL DEFAULT 0,
+            paid                  INTEGER NOT NULL DEFAULT 0,
+            enabled               INTEGER NOT NULL DEFAULT 0,
+            frequency             TEXT NOT NULL DEFAULT 'daily',
+            availability          TEXT NOT NULL DEFAULT 'available',
+            config_json           TEXT NOT NULL DEFAULT '{}',
+            last_run_at           TEXT NOT NULL DEFAULT '',
+            last_status           TEXT NOT NULL DEFAULT '',
+            updated_at            TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS source_usage (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_id           TEXT NOT NULL,
+            period_ym           TEXT NOT NULL,
+            records_retrieved   INTEGER NOT NULL DEFAULT 0,
+            requests_made       INTEGER NOT NULL DEFAULT 0,
+            estimated_cost_usd  REAL NOT NULL DEFAULT 0.0,
+            quota_limit         INTEGER NOT NULL DEFAULT 0,
+            updated_at          TEXT NOT NULL,
+            UNIQUE(source_id, period_ym)
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS job_merge_history (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_job_id     TEXT NOT NULL,
+            target_job_id     TEXT NOT NULL,
+            merge_reason      TEXT NOT NULL,
+            similarity_score  REAL NOT NULL DEFAULT 1.0,
+            status            TEXT NOT NULL DEFAULT 'merged',
+            details_json      TEXT NOT NULL DEFAULT '{}',
+            created_at        TEXT NOT NULL,
+            reverted_at       TEXT NOT NULL DEFAULT ''
+        )
+    """)
+
+    # ── Phase 9: Freshness, International Eligibility, Checkpoints, Alerts, Cache ──
+    def _ensure_columns(table: str, col_defs: list[tuple[str, str]]) -> int:
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        added = 0
+        for col_name, col_sql in col_defs:
+            if col_name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_sql}")
+                added += 1
+        return added
+
+    added_cj_cols = _ensure_columns("canonical_jobs", [
+        ("posted_at", "TEXT NOT NULL DEFAULT ''"),
+        ("first_seen_at", "TEXT NOT NULL DEFAULT ''"),
+        ("last_seen_at", "TEXT NOT NULL DEFAULT ''"),
+        ("last_verified_at", "TEXT NOT NULL DEFAULT ''"),
+        ("expires_at", "TEXT NOT NULL DEFAULT ''"),
+        ("closed_at", "TEXT NOT NULL DEFAULT ''"),
+        ("employer_location", "TEXT NOT NULL DEFAULT ''"),
+        ("job_location", "TEXT NOT NULL DEFAULT ''"),
+        ("visa_sponsorship", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("relocation_assistance", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("work_authorization", "TEXT NOT NULL DEFAULT ''"),
+        ("remote_geo_restrictions", "TEXT NOT NULL DEFAULT ''"),
+        ("international_eligible", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("eligibility_evidence", "TEXT NOT NULL DEFAULT ''"),
+        ("salary_text", "TEXT NOT NULL DEFAULT ''"),
+        ("salary_currency", "TEXT NOT NULL DEFAULT ''"),
+        ("language_code", "TEXT NOT NULL DEFAULT ''"),
+    ])
+    # Preserve existing first_seen_at / last_seen_at / last_verified_at without re-scanning on every request
+    if added_cj_cols:
+        conn.execute("""
+            UPDATE canonical_jobs
+            SET first_seen_at = CASE WHEN first_seen_at = '' THEN discovered_at ELSE first_seen_at END,
+                last_seen_at = CASE WHEN last_seen_at = '' THEN updated_at ELSE last_seen_at END,
+                last_verified_at = CASE WHEN last_verified_at = '' THEN verified_at ELSE last_verified_at END,
+                job_location = CASE WHEN job_location = '' THEN location ELSE job_location END
+            WHERE first_seen_at = '' OR last_seen_at = '' OR (last_verified_at = '' AND verified_at != '') OR (job_location = '' AND location != '')
+        """)
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_freshness ON canonical_jobs(job_status, application_status, posted_at DESC, first_seen_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_country ON canonical_jobs(country, visa_sponsorship, international_eligible)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_provider ON canonical_jobs(ats_provider, job_status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_title ON canonical_jobs(title)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_last_seen ON canonical_jobs(last_seen_at)")
+
+    _ensure_columns("companies", [
+        ("industry", "TEXT NOT NULL DEFAULT ''"),
+        ("hq_country", "TEXT NOT NULL DEFAULT ''"),
+        ("company_size", "TEXT NOT NULL DEFAULT ''"),
+        ("career_page_url", "TEXT NOT NULL DEFAULT ''"),
+        ("ats_provider", "TEXT NOT NULL DEFAULT ''"),
+        ("last_synced_at", "TEXT NOT NULL DEFAULT ''"),
+    ])
+
+    _ensure_columns("job_sources", [
+        ("activity_tier", "TEXT NOT NULL DEFAULT 'normal'"),
+        ("etag", "TEXT NOT NULL DEFAULT ''"),
+        ("last_modified_hdr", "TEXT NOT NULL DEFAULT ''"),
+        ("empty_streak", "INTEGER NOT NULL DEFAULT 0"),
+        ("jobs_added_last_run", "INTEGER NOT NULL DEFAULT 0"),
+    ])
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_js_due ON job_sources(is_active, status, next_sync_at, activity_tier, failure_count)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ingestion_checkpoints (
+            source_id         TEXT PRIMARY KEY,
+            cursor_or_offset  TEXT NOT NULL DEFAULT '',
+            etag              TEXT NOT NULL DEFAULT '',
+            total_processed   INTEGER NOT NULL DEFAULT 0,
+            imported_count    INTEGER NOT NULL DEFAULT 0,
+            rejected_count    INTEGER NOT NULL DEFAULT 0,
+            duplicate_count   INTEGER NOT NULL DEFAULT 0,
+            verified_count    INTEGER NOT NULL DEFAULT 0,
+            unresolved_count  INTEGER NOT NULL DEFAULT 0,
+            stats_json        TEXT NOT NULL DEFAULT '{}',
+            last_status       TEXT NOT NULL DEFAULT '',
+            updated_at        TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS api_credentials_meta (
+            provider_id          TEXT PRIMARY KEY,
+            env_var              TEXT NOT NULL,
+            signup_url           TEXT NOT NULL DEFAULT '',
+            docs_url             TEXT NOT NULL DEFAULT '',
+            free_tier_note       TEXT NOT NULL DEFAULT '',
+            configured           INTEGER NOT NULL DEFAULT 0,
+            key_hint             TEXT NOT NULL DEFAULT '',
+            last_test_at         TEXT NOT NULL DEFAULT '',
+            last_test_status     TEXT NOT NULL DEFAULT '',
+            last_test_message    TEXT NOT NULL DEFAULT '',
+            last_success_at      TEXT NOT NULL DEFAULT '',
+            unique_verified_jobs INTEGER NOT NULL DEFAULT 0,
+            updated_at           TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS job_alerts (
+            id                     TEXT PRIMARY KEY,
+            user_id                INTEGER NOT NULL DEFAULT 1,
+            name                   TEXT NOT NULL DEFAULT '',
+            keywords               TEXT NOT NULL DEFAULT '',
+            country                TEXT NOT NULL DEFAULT '',
+            ats_provider           TEXT NOT NULL DEFAULT '',
+            visa_sponsorship       TEXT NOT NULL DEFAULT '',
+            international_eligible TEXT NOT NULL DEFAULT '',
+            workplace_type         TEXT NOT NULL DEFAULT '',
+            max_age_hours          INTEGER NOT NULL DEFAULT 168,
+            active                 INTEGER NOT NULL DEFAULT 1,
+            last_checked_at        TEXT NOT NULL DEFAULT '',
+            created_at             TEXT NOT NULL
+        )
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS alert_notifications (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            alert_id          TEXT NOT NULL REFERENCES job_alerts(id) ON DELETE CASCADE,
+            canonical_job_id  TEXT NOT NULL REFERENCES canonical_jobs(job_id) ON DELETE CASCADE,
+            title             TEXT NOT NULL DEFAULT '',
+            company_name      TEXT NOT NULL DEFAULT '',
+            apply_url         TEXT NOT NULL DEFAULT '',
+            posted_at         TEXT NOT NULL DEFAULT '',
+            status            TEXT NOT NULL DEFAULT 'unread',
+            created_at        TEXT NOT NULL,
+            UNIQUE(alert_id, canonical_job_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_alert_notif_status ON alert_notifications(status, created_at DESC)")
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS resume_match_cache (
+            user_id       INTEGER NOT NULL DEFAULT 1,
+            job_key       TEXT NOT NULL,
+            resume_hash   TEXT NOT NULL,
+            content_hash  TEXT NOT NULL,
+            score         REAL NOT NULL DEFAULT 0.0,
+            aligned       INTEGER NOT NULL DEFAULT 0,
+            reason        TEXT NOT NULL DEFAULT '',
+            updated_at    TEXT NOT NULL,
+            PRIMARY KEY (user_id, job_key, resume_hash, content_hash)
+        )
+    """)
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_legacy ON canonical_jobs(legacy_job_id)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS search_runs (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            version INTEGER REFERENCES resume_versions(id) ON DELETE CASCADE,
+            generation TEXT NOT NULL, state TEXT NOT NULL, discover INTEGER NOT NULL,
+            scored INTEGER DEFAULT 0, warning TEXT DEFAULT '', updated INTEGER NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS job_matches (
+            user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+            job_key TEXT NOT NULL, generation TEXT NOT NULL, revision TEXT NOT NULL,
+            score REAL NOT NULL, eligibility TEXT NOT NULL, provider TEXT NOT NULL,
+            PRIMARY KEY(user_id,job_key)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_match_rank ON job_matches(user_id,generation,score DESC,job_key)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS application_queue (
+            id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            job_key TEXT NOT NULL, generation TEXT NOT NULL, version INTEGER NOT NULL,
+            target TEXT NOT NULL, state TEXT NOT NULL, detail TEXT DEFAULT '',
+            answers TEXT NOT NULL, form TEXT DEFAULT '', before_png TEXT DEFAULT '',
+            after_png TEXT DEFAULT '', receipt TEXT DEFAULT '', updated INTEGER NOT NULL,
+            UNIQUE(user_id,job_key), UNIQUE(user_id,target)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_state ON application_queue(state,id)")
+    conn.execute(
+        "INSERT OR REPLACE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
+        (CURRENT_SCHEMA_VERSION, datetime.now().isoformat(), "Resume matching and reviewed applications"),
+    )
     conn.commit()
     logger.info("[db]✓ Database schema migrations applied successfully[/db]")

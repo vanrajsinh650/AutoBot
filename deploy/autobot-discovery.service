@@ -1,0 +1,16 @@
+[Unit]
+Description=AutoBot Continuous Job Discovery & Dashboard Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/vanrajsinh/Projects/AutoBot
+ExecStart=/home/vanrajsinh/Projects/AutoBot/.venv/bin/python main.py --ui --port 8000
+Restart=always
+RestartSec=10
+TimeoutStopSec=15
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

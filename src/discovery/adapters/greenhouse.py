@@ -6,6 +6,7 @@ and granular individual item error isolation.
 """
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 import json
 from typing import Any, Dict, List, Optional
@@ -27,6 +28,7 @@ from src.discovery.security import (
     validate_ats_url,
     validate_board_slug,
 )
+from src.discovery.verification.freshness_intl import utc_now_iso
 from src.matching.eligibility import resolve_job_country
 from src.utils.logger import logger
 
@@ -34,7 +36,7 @@ from src.utils.logger import logger
 class GreenhouseAdapter(BaseJobSourceAdapter):
     """Adapter for fetching public jobs from Greenhouse Job Boards with error isolation."""
 
-    BASE_URL = "https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true"
+    BASE_URL = "https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true&pay_transparency=true"
 
     def __init__(self, config: JobSourceConfig):
         super().__init__(config)
@@ -63,11 +65,22 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
             close_session = True
 
         payload: Any = None
+        self.last_not_modified = False
+        self.response_etag = ""
+        self.response_last_modified = ""
         for attempt in range(2):
             try:
-                headers = {"User-Agent": "AutoBot/2.3.1 (+https://github.com/autobot-platform)"}
-                timeout = aiohttp.ClientTimeout(total=20, connect=5, sock_read=15)
+                headers = {
+                    "User-Agent": "AutoBot/2.3.1 (+https://github.com/autobot-platform)",
+                    "Accept-Encoding": "gzip, deflate",
+                }
+                if getattr(self, "_conditional_headers", None):
+                    headers.update(self._conditional_headers)
+                timeout = aiohttp.ClientTimeout(total=25, connect=10, sock_read=15)
                 async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
+                    if resp.status == 304:
+                        self.last_not_modified = True
+                        return []
                     if resp.status == 429:
                         logger.warning(f"Rate limited (HTTP 429) by Greenhouse for '{board}'. Attempt {attempt+1}/2.")
                         if attempt == 0:
@@ -84,6 +97,10 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
                         logger.warning(f"Greenhouse API returned HTTP {resp.status} for board '{board}'")
                         return []
 
+                    hdrs = getattr(resp, "headers", None)
+                    if isinstance(hdrs, Mapping):
+                        self.response_etag = str(hdrs.get("ETag") or "").strip()
+                        self.response_last_modified = str(hdrs.get("Last-Modified") or "").strip()
                     try:
                         payload = await safe_read_json(resp, MAX_RESPONSE_BYTES)
                     except SSRFValidationError as e:
@@ -114,7 +131,7 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
             return []
 
         normalized: List[NormalizedJob] = []
-        now_iso = datetime.now().isoformat()
+        now_iso = utc_now_iso()
 
         for item in raw_jobs:
             if not isinstance(item, dict):
@@ -139,7 +156,8 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
 
                 stable_id = f"greenhouse:{board}:{job_id}"
                 app_url = item.get("absolute_url", f"https://boards.greenhouse.io/{board}/jobs/{job_id}")
-                source_updated = item.get("updated_at") or now_iso
+                source_updated = item.get("updated_at") or ""
+                first_pub = item.get("first_published") or item.get("updated_at") or ""
 
                 job = NormalizedJob(
                     stable_id=stable_id,
@@ -157,7 +175,7 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
                     compensation_min=comp_min,
                     compensation_max=comp_max,
                     currency=currency,
-                    publication_date=item.get("updated_at", now_iso),
+                    publication_date=str(first_pub),
                     discovered_at=now_iso,
                     source_updated_at=source_updated,
                     last_verified_at=now_iso,

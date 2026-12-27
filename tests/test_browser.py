@@ -352,3 +352,37 @@ def test_browser_manager_rejects_brave(tmp_path):
     assert mgr.requested_backend == "chromium"
     assert mgr.executable_path is None
 
+
+@pytest.mark.asyncio
+async def test_anti_detection_config_and_zero_leaked_profiles(tmp_path, monkeypatch):
+    """Verify AntiDetectionConfig loads from config.yaml, env '0' disables flags, and __init__ leaks no profile dirs."""
+    from src.browser.manager import BrowserManager
+    from src.utils.config import AntiDetectionConfig, AppConfig, get_config
+
+    get_config.cache_clear()
+    cfg = get_config()
+    assert isinstance(cfg.anti_detection, AntiDetectionConfig)
+    assert cfg.anti_detection.random_pause_range == [2000, 6000]
+
+    session_dir = tmp_path / "session"
+    session_dir.mkdir()
+    monkeypatch.setenv("ANTI_DETECTION_ENABLED", "0")
+    monkeypatch.setenv("ANTI_DETECTION_PROXY", "http://127.0.0.1:8888")
+
+    mgr = BrowserManager(
+        cfg=cfg,
+        session_file=session_dir / "browser_state.json",
+        headless=True,
+        fresh_profile=True,
+    )
+    assert mgr.backend.ad_enabled is False
+    assert mgr.backend.proxy == "http://127.0.0.1:8888"
+    # Instantiation should not create leaked autobot_profile_* directories on disk
+    assert list(session_dir.glob("autobot_profile_*")) == []
+
+    # random_pause works safely with AntiDetectionConfig model (including when disabled)
+    cfg_disabled = AppConfig(anti_detection=AntiDetectionConfig(enabled=False, random_pause_range=[5000, 5000]))
+    mgr_disabled = BrowserManager(cfg=cfg_disabled, session_file=session_dir / "browser_state.json", headless=True)
+    await mgr_disabled.random_pause()
+    assert list(session_dir.glob("autobot_profile_*")) == []
+

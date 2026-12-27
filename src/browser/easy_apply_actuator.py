@@ -19,7 +19,7 @@ Interactive multi-step modal form dialog actuator:
 
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from playwright.async_api import ElementHandle, Page
 

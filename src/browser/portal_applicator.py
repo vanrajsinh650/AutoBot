@@ -152,6 +152,7 @@ async def apply_to_portals(
         env=env,
         headless=headless,
         user_id=user_id,
+        fresh_profile=True,
     )
 
     results: List[Dict[str, Any]] = []

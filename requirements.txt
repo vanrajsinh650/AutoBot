@@ -21,10 +21,13 @@ langchain-qdrant>=0.1.0
 # (google embeddings via langchain-google-genai above)
 
 # ── Browser / Computer Use ──────────────────────────────────────
-playwright>=1.40.0
+playwright>=1.51.0
+aiohttp>=3.14.5,<4
+filelock>=4.7.0,<5
 
 # ── Document Parsing ────────────────────────────────────────────
 pdfplumber>=0.10.0               # Resume PDF → text
+defusedxml>=0.7.1
 beautifulsoup4>=4.12.0           # HTML scraping
 requests>=2.31.0
 

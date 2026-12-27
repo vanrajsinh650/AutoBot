@@ -1,4 +1,9 @@
 .env
+.env.secrets
+.env.local
+client_secret*.json
+*.pem
+*.key
 .venv/
 .agents/
 __pycache__/
@@ -9,12 +14,15 @@ __pycache__/
 
 # Data
 data/resume/*.pdf
+data/resume/*.doc*
+data/resume/*.txt
 data/portfolio/
 data/users/
 data/backups/
 
 # Logs & DB
 logs/autobot.db
+logs/autobot.db-*
 logs/*.log
 logs/proofs/*.png
 

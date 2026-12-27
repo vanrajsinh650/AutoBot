@@ -95,14 +95,29 @@ class BrowserConfig(BaseModel):
     cookie_policy: str = "hide_banner"  # auto_accept, auto_reject, hide_banner
 
 
+class AntiDetectionConfig(BaseModel):
+    enabled: bool = True
+    fresh_profile_per_job: bool = True
+    rotate_user_agent: bool = True
+    canvas_noise: bool = True
+    webgl_noise: bool = True
+    hide_webdriver: bool = True
+    simulate_mouse_movement: bool = True
+    random_pause_range: List[int] = [2000, 6000]
+    proxy: str = ""
+    proxy_user: str = ""
+    proxy_pass: str = ""
+
+
 class AppConfig(BaseModel):
     """Full typed config parsed from config.yaml"""
-    profile:   ProfileConfig   = Field(default_factory=ProfileConfig)
-    search:    SearchConfig    = Field(default_factory=SearchConfig)
-    apply:     ApplyConfig     = Field(default_factory=ApplyConfig)
-    blacklist: BlacklistConfig = Field(default_factory=BlacklistConfig)
-    agent:     AgentConfig     = Field(default_factory=AgentConfig)
-    browser:   BrowserConfig   = Field(default_factory=BrowserConfig)
+    profile:        ProfileConfig       = Field(default_factory=ProfileConfig)
+    search:         SearchConfig        = Field(default_factory=SearchConfig)
+    apply:          ApplyConfig         = Field(default_factory=ApplyConfig)
+    blacklist:      BlacklistConfig     = Field(default_factory=BlacklistConfig)
+    agent:          AgentConfig         = Field(default_factory=AgentConfig)
+    browser:        BrowserConfig       = Field(default_factory=BrowserConfig)
+    anti_detection: AntiDetectionConfig = Field(default_factory=AntiDetectionConfig)
 
 
 # ── Env Settings ─────────────────────────────────────────────────
@@ -137,6 +152,18 @@ class EnvSettings(BaseSettings):
     use_system_chrome:       bool = True
     obscura_binary_path:     str = ""
     obscura_port:            int = 9222
+
+    # Anti-Detection
+    anti_detection_enabled:       bool = True
+    anti_detection_fresh_profile: bool = True
+    anti_detection_rotate_ua:     bool = True
+    anti_detection_canvas_noise:  bool = True
+    anti_detection_webgl_noise:   bool = True
+    anti_detection_hide_webdriver:bool = True
+    anti_detection_random_pause:  tuple = (2000, 6000)  # ms
+    anti_detection_proxy:         str = ""
+    anti_detection_proxy_user:    str = ""
+    anti_detection_proxy_pass:    str = ""
 
     # Logging
     log_level:         str = "INFO"

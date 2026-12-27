@@ -60,7 +60,14 @@ def get_db_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
         except Exception:
             pass
 
-    conn = sqlite3.connect(target_path)
+    conn = sqlite3.connect(target_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    if target_path != ":memory:":
+        try:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+        except Exception:
+            pass
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.row_factory = sqlite3.Row
     conn.create_function("REGEXP", 2, _sqlite_regexp)
@@ -90,7 +97,7 @@ _db_initialized: set[str] = set()
 
 def init_db(db_path: Optional[str] = None) -> None:
     """Initialize database tables with migrations and indexes once per process."""
-    key = str(db_path or "default")
+    key = str(db_path or get_db_path())
     if key in _db_initialized:
         return
     with get_db_connection(db_path) as conn:
@@ -557,6 +564,11 @@ def get_apply_portals(
     from src.matching.evaluator import evaluate_scraped_job_fit, is_senior_or_blacklisted_title
 
     with get_db_connection(db_path) as conn:
+        from src.matching.pipeline import ranked_portals
+        ranked = ranked_portals(conn, user_id, min_match_score or 0, platform_category,
+                                platform_name, search_query, limit, offset)
+        if ranked is not None:
+            return ranked
         sql = """
             SELECT 
                 j.id as job_table_id,
@@ -577,7 +589,7 @@ def get_apply_portals(
                 a.proof_screenshot,
                 a.failure_reason
             FROM jobs j
-            LEFT JOIN applications a ON (j.stable_id = a.job_id OR CAST(j.id AS TEXT) = a.job_id) AND (a.user_id = ? OR a.user_id = 1)
+            LEFT JOIN applications a ON (j.stable_id = a.job_id OR CAST(j.id AS TEXT) = a.job_id) AND a.user_id = ?
             WHERE 1=1
         """
         params: List[Any] = [user_id]
@@ -588,6 +600,13 @@ def get_apply_portals(
             params.extend([q, q, q, q, q, q])
 
         sql += " ORDER BY j.id DESC"
+        if not search_query:
+            total_jobs_count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+            if limit and 0 < limit <= 500 and not platform_category and not platform_name and (min_match_score is None or min_match_score <= 0.0):
+                sql += f" LIMIT {int(offset + limit)}"
+            elif total_jobs_count > 5000:
+                scan_cap = 1500 if (limit is None or limit <= 0 or limit > 250) else min(1500, max(300, int((offset + limit) * 6)))
+                sql += f" LIMIT {scan_cap}"
         rows = conn.execute(sql, params).fetchall()
 
     linkedin_count = 0
@@ -610,6 +629,29 @@ def get_apply_portals(
         )
         if s and str(s).strip()
     ]
+    import hashlib as _hashlib
+    resume_hash = _hashlib.sha256(
+        json.dumps(
+            {
+                "skills": sorted(set(cached_skills)),
+                "exp": cached_profile.get("experience_years"),
+                "roles": cached_preferences.get("target_roles"),
+            },
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()[:16]
+    db_cache: Dict[str, tuple[str, float, bool, str]] = {}
+    new_cache_rows: List[tuple] = []
+    try:
+        with get_db_connection(db_path) as cconn:
+            for jk, ch, sc, al, rs in cconn.execute(
+                "SELECT job_key, content_hash, score, aligned, reason FROM resume_match_cache WHERE user_id = ? AND resume_hash = ?",
+                (user_id, resume_hash),
+            ).fetchall():
+                db_cache[str(jk)] = (str(ch), float(sc), bool(al), str(rs))
+    except Exception:
+        db_cache = {}
     seen_job_keys = set()
 
     for r in rows:
@@ -629,10 +671,16 @@ def get_apply_portals(
             or row_dict.get("source_name") in ("Direct ATS", "User Import", "Manual")
             or row_dict.get("application_status") in ("applied", "applying", "dry_run")
         )
+        content_hash = _hashlib.md5(f"{title}|{(row_dict.get('description') or '')[:400]}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+        cached_entry = db_cache.get(job_key)
+        cache_hit = cached_entry if (cached_entry and cached_entry[0] == content_hash) else None
+
         if not is_direct:
             from src.matching.evaluator import is_job_matching_resume
-            match_key = f"{user_id}:{job_key}:{title}"
-            if match_key in _RESUME_MATCH_CACHE:
+            match_key = f"{user_id}:{resume_hash}:{job_key}:{content_hash}"
+            if cache_hit is not None:
+                is_matched, reject_reason = cache_hit[2], cache_hit[3]
+            elif match_key in _RESUME_MATCH_CACHE:
                 is_matched, reject_reason = _RESUME_MATCH_CACHE[match_key]
             else:
                 is_matched, reject_reason = is_job_matching_resume(
@@ -643,15 +691,18 @@ def get_apply_portals(
                     db_path=db_path,
                 )
                 _RESUME_MATCH_CACHE[match_key] = (is_matched, reject_reason)
+                if not is_matched:
+                    new_cache_rows.append((user_id, job_key, resume_hash, content_hash, 0.0, 0, reject_reason, datetime.now().isoformat()))
             if not is_matched:
                 continue
 
         raw = {}
-        try:
-            if row_dict.get("raw_data"):
-                raw = json.loads(row_dict["raw_data"])
-        except Exception:
-            raw = {}
+        raw_str = row_dict.get("raw_data") or ""
+        if raw_str and ("easy" in raw_str.lower() or "linkedin" in raw_str.lower() or "direct_apply_url" in raw_str):
+            try:
+                raw = json.loads(raw_str)
+            except Exception:
+                raw = {}
 
         app_url = row_dict.get("application_url") or row_dict.get("app_url") or ""
         src_name = row_dict.get("source_name") or ""
@@ -693,8 +744,10 @@ def get_apply_portals(
             raw_score_val = None
         if raw_score_val is not None and raw_score_val > 0:
             computed_score = round(raw_score_val, 2)
+        elif cache_hit is not None and cache_hit[1] > 0:
+            computed_score = round(cache_hit[1], 2)
         else:
-            fit_key = f"{user_id}:{job_key}:{title}:{company}"
+            fit_key = f"{user_id}:{resume_hash}:{job_key}:{content_hash}"
             if fit_key in _EVAL_FIT_CACHE:
                 computed_score = _EVAL_FIT_CACHE[fit_key]
             else:
@@ -714,6 +767,7 @@ def get_apply_portals(
                 except Exception:
                     computed_score = 0.70
                 _EVAL_FIT_CACHE[fit_key] = computed_score
+                new_cache_rows.append((user_id, job_key, resume_hash, content_hash, float(computed_score), 1, "", datetime.now().isoformat()))
 
         # 3. Filter by min_match_score threshold (e.g. 0.60 or 0.80)
         if min_match_score is not None and min_match_score > 0.0:
@@ -861,6 +915,18 @@ def get_apply_portals(
         jid_key = str(it.get("id") or "")
         it["pending_questions_count"] = pending_counts.get(sid_key, 0) or pending_counts.get(jid_key, 0)
 
+    if new_cache_rows:
+        try:
+            with get_db_connection(db_path) as cconn:
+                cconn.execute("PRAGMA busy_timeout = 50;")
+                cconn.executemany(
+                    "INSERT OR REPLACE INTO resume_match_cache (user_id, job_key, resume_hash, content_hash, score, aligned, reason, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    new_cache_rows[:10000],
+                )
+                cconn.commit()
+        except Exception:
+            pass
+
     grand_total = direct_ats_count + linkedin_easy_count + linkedin_ext_count
     paginated_items = items[offset:] if (limit is None or limit <= 0) else items[offset : offset + limit]
 
@@ -936,7 +1002,7 @@ def delete_portal_jobs(
             # Delete from applications
             for sid in stable_ids_to_clean:
                 conn.execute(
-                    "DELETE FROM applications WHERE (job_id = ? OR CAST(id AS TEXT) = ?) AND (user_id = ? OR user_id = 1)",
+                    "DELETE FROM applications WHERE (job_id = ? OR CAST(id AS TEXT) = ?) AND (user_id = ?)",
                     (sid, sid, user_id),
                 )
                 conn.execute("DELETE FROM match_evaluations WHERE job_id = ? AND user_id = ?", (sid, user_id))
@@ -970,9 +1036,9 @@ def delete_all_portal_jobs(
     with get_db_connection(db_path) as conn:
         cur_jobs = conn.execute("DELETE FROM jobs")
         deleted_count = cur_jobs.rowcount
-        conn.execute("DELETE FROM applications WHERE user_id = ? OR user_id = 1", (user_id,))
-        conn.execute("DELETE FROM match_evaluations WHERE user_id = ? OR user_id = 1", (user_id,))
-        conn.execute("DELETE FROM application_packs WHERE user_id = ? OR user_id = 1", (user_id,))
+        conn.execute("DELETE FROM applications WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM match_evaluations WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM application_packs WHERE user_id = ?", (user_id,))
         conn.commit()
     return max(deleted_count, 0)
 
@@ -1183,66 +1249,70 @@ def get_candidate_profile(user_id: int, db_path: Optional[str] = None) -> Option
 
 
 def save_candidate_profile(user_id: int, profile: Dict[str, Any], db_path: Optional[str] = None) -> None:
-    """Save or update candidate profile with strict tenant ownership."""
     init_db(db_path)
-    now = datetime.now().isoformat()
     with get_db_connection(db_path) as conn:
-        conn.execute(
-            """
-            INSERT INTO candidate_profiles (
-                user_id, full_name, email, phone, location, country,
-                headline, summary, technical_skills, primary_skills, secondary_skills,
-                experience, projects, education, certifications, achievements, contact_info,
-                linkedin_url, portfolio_url, github_url, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET
-                full_name = excluded.full_name,
-                email = excluded.email,
-                phone = excluded.phone,
-                location = excluded.location,
-                country = excluded.country,
-                headline = excluded.headline,
-                summary = excluded.summary,
-                technical_skills = excluded.technical_skills,
-                primary_skills = excluded.primary_skills,
-                secondary_skills = excluded.secondary_skills,
-                experience = excluded.experience,
-                projects = excluded.projects,
-                education = excluded.education,
-                certifications = excluded.certifications,
-                achievements = excluded.achievements,
-                contact_info = excluded.contact_info,
-                linkedin_url = excluded.linkedin_url,
-                portfolio_url = excluded.portfolio_url,
-                github_url = excluded.github_url,
-                updated_at = excluded.updated_at
-            """,
-            (
-                user_id,
-                profile.get("full_name", ""),
-                profile.get("email", ""),
-                profile.get("phone", ""),
-                profile.get("location", ""),
-                profile.get("country", ""),
-                profile.get("headline", ""),
-                profile.get("summary", ""),
-                json.dumps(profile.get("technical_skills", [])),
-                json.dumps(profile.get("primary_skills", [])),
-                json.dumps(profile.get("secondary_skills", [])),
-                json.dumps(profile.get("experience", [])),
-                json.dumps(profile.get("projects", [])),
-                json.dumps(profile.get("education", [])),
-                json.dumps(profile.get("certifications", [])),
-                json.dumps(profile.get("achievements", [])),
-                json.dumps(profile.get("contact_info", {})),
-                profile.get("linkedin_url", ""),
-                profile.get("portfolio_url", ""),
-                profile.get("github_url", ""),
-                now,
-                now,
-            ),
-        )
-        conn.commit()
+        write_profile(conn, user_id, profile)
+
+
+def write_profile(conn: sqlite3.Connection, user_id: int, profile: Dict[str, Any]) -> None:
+    """Save or update candidate profile with strict tenant ownership."""
+    now = datetime.now().isoformat()
+    conn.execute(
+        """
+        INSERT INTO candidate_profiles (
+            user_id, full_name, email, phone, location, country,
+            headline, summary, technical_skills, primary_skills, secondary_skills,
+            experience, projects, education, certifications, achievements, contact_info,
+            linkedin_url, portfolio_url, github_url, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            full_name = excluded.full_name,
+            email = excluded.email,
+            phone = excluded.phone,
+            location = excluded.location,
+            country = excluded.country,
+            headline = excluded.headline,
+            summary = excluded.summary,
+            technical_skills = excluded.technical_skills,
+            primary_skills = excluded.primary_skills,
+            secondary_skills = excluded.secondary_skills,
+            experience = excluded.experience,
+            projects = excluded.projects,
+            education = excluded.education,
+            certifications = excluded.certifications,
+            achievements = excluded.achievements,
+            contact_info = excluded.contact_info,
+            linkedin_url = excluded.linkedin_url,
+            portfolio_url = excluded.portfolio_url,
+            github_url = excluded.github_url,
+            updated_at = excluded.updated_at
+        """,
+        (
+            user_id,
+            profile.get("full_name", ""),
+            profile.get("email", ""),
+            profile.get("phone", ""),
+            profile.get("location", ""),
+            profile.get("country", ""),
+            profile.get("headline", ""),
+            profile.get("summary", ""),
+            json.dumps(profile.get("technical_skills", [])),
+            json.dumps(profile.get("primary_skills", [])),
+            json.dumps(profile.get("secondary_skills", [])),
+            json.dumps(profile.get("experience", [])),
+            json.dumps(profile.get("projects", [])),
+            json.dumps(profile.get("education", [])),
+            json.dumps(profile.get("certifications", [])),
+            json.dumps(profile.get("achievements", [])),
+            json.dumps(profile.get("contact_info", {})),
+            profile.get("linkedin_url", ""),
+            profile.get("portfolio_url", ""),
+            profile.get("github_url", ""),
+            now,
+            now,
+        ),
+    )
+
 
 
 # ── Job Preferences Methods ───────────────────────────────────────────
@@ -1256,8 +1326,9 @@ def get_job_preferences(user_id: int, db_path: Optional[str] = None) -> Dict[str
             (user_id,),
         ).fetchone()
         if not row:
+            from src.utils.config import get_config
             return {
-                "employment_types": ["full-time"],
+                "employment_types": ["full-time","internship"],
                 "target_roles": ["Software Engineer"],
                 "primary_skills": [],
                 "secondary_skills": [],
@@ -1266,7 +1337,7 @@ def get_job_preferences(user_id: int, db_path: Optional[str] = None) -> Dict[str
                 "target_locations": [],
                 "eligible_countries": ["India", "United States"],
                 "min_salary": 0.0,
-                "min_fit_threshold": 60.0,
+                "min_fit_threshold": round(get_config().apply.min_match_score * 100, 6),
             }
         d = dict(row)
         for key in [
@@ -1405,7 +1476,7 @@ def get_resume_evidence(user_id: int, resume_version_id: Optional[int] = None, d
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT * FROM resume_evidence WHERE user_id = ?",
+                "SELECT * FROM resume_evidence WHERE user_id = ? AND resume_version_id IN (SELECT id FROM resume_versions WHERE is_active=1)",
                 (user_id,),
             ).fetchall()
         res = []

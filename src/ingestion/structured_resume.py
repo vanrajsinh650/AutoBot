@@ -140,7 +140,7 @@ def parse_structured_profile(
                     extra_links.append(u)
 
     contact_text = "\n".join(sections.get("contact", []) + sections.get("summary", []))
-    contact = extract_contact_info(contact_text, extra_links=extra_links)
+    contact = extract_contact_info(contact_text or "\n".join(sections.get("other", [])), extra_links=extra_links)
 
     skills_text = "\n".join(sections.get("skills", []) + sections.get("summary", []))
     tech_skills = extract_skills_heuristic(skills_text)

@@ -6,7 +6,8 @@ cursor/offset pagination, and granular individual item error isolation.
 """
 
 import asyncio
-from datetime import datetime
+from collections.abc import Mapping
+from datetime import datetime, timezone
 import json
 from typing import Any, Dict, List, Optional, Set
 import aiohttp
@@ -27,6 +28,7 @@ from src.discovery.security import (
     validate_ats_url,
     validate_board_slug,
 )
+from src.discovery.verification.freshness_intl import utc_now_iso
 from src.matching.eligibility import resolve_job_country
 from src.utils.logger import logger
 
@@ -67,8 +69,11 @@ class LeverAdapter(BaseJobSourceAdapter):
         all_normalized_jobs: List[NormalizedJob] = []
         seen_job_ids: Set[str] = set()
         skip = 0
-        now_iso = datetime.now().isoformat()
+        now_iso = utc_now_iso()
         is_authoritative_complete = True
+        self.last_not_modified = False
+        self.response_etag = ""
+        self.response_last_modified = ""
 
         try:
             for page_idx in range(self.MAX_PAGES):
@@ -79,9 +84,17 @@ class LeverAdapter(BaseJobSourceAdapter):
 
                 for attempt in range(2):
                     try:
-                        headers = {"User-Agent": "AutoBot/2.3.1 (+https://github.com/autobot-platform)"}
-                        timeout = aiohttp.ClientTimeout(total=20, connect=5, sock_read=15)
+                        headers = {
+                            "User-Agent": "AutoBot/2.3.1 (+https://github.com/autobot-platform)",
+                            "Accept-Encoding": "gzip, deflate",
+                        }
+                        if page_idx == 0 and getattr(self, "_conditional_headers", None):
+                            headers.update(self._conditional_headers)
+                        timeout = aiohttp.ClientTimeout(total=25, connect=10, sock_read=15)
                         async with session.get(base_target_url, params=params, headers=headers, timeout=timeout, allow_redirects=False) as resp:
+                            if resp.status == 304 and page_idx == 0:
+                                self.last_not_modified = True
+                                return []
                             if resp.status == 429:
                                 logger.warning(f"Rate limited (HTTP 429) by Lever for '{company}' page {page_idx+1}. Attempt {attempt+1}/2.")
                                 if attempt == 0:
@@ -101,6 +114,11 @@ class LeverAdapter(BaseJobSourceAdapter):
                                 is_authoritative_complete = False
                                 break
 
+                            if page_idx == 0:
+                                hdrs = getattr(resp, "headers", None)
+                                if isinstance(hdrs, Mapping):
+                                    self.response_etag = str(hdrs.get("ETag") or "").strip()
+                                    self.response_last_modified = str(hdrs.get("Last-Modified") or "").strip()
                             try:
                                 payload = await safe_read_json(resp, MAX_RESPONSE_BYTES)
                                 page_success = True
@@ -170,12 +188,12 @@ class LeverAdapter(BaseJobSourceAdapter):
 
                         app_url = item.get("hostedUrl", f"https://jobs.lever.co/{company}/{job_id}")
 
-                        created_at = now_iso
+                        created_at = ""
                         if item.get("createdAt"):
                             try:
-                                created_at = datetime.fromtimestamp(item["createdAt"] / 1000).isoformat()
+                                created_at = datetime.fromtimestamp(float(item["createdAt"]) / 1000.0, tz=timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
                             except Exception:
-                                created_at = now_iso
+                                created_at = ""
 
                         job = NormalizedJob(
                             stable_id=stable_id,

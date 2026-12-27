@@ -1,0 +1,45 @@
+"""Phase 4 External Job & Search API Connectors and Budget Guard."""
+
+from src.discovery.sources.external_apis.budget import BudgetGuard
+from src.discovery.sources.external_apis.clients import (
+    ActiveVacanciesConnector,
+    ApiShConnector,
+    ApifyConnector,
+    BraveSearchConnector,
+    CareerAmplifierConnector,
+    CareerSitesJobSpyConnector,
+    CoresignalConnector,
+    FantasticJobsConnector,
+    FirecrawlConnector,
+    HeadcountLabsConnector,
+    HirebaseConnector,
+    JobvettaConnector,
+    NavNorwayConnector,
+    PredictLeadsConnector,
+    SerpAPIConnector,
+    TavilyConnector,
+    TechmapConnector,
+    TheirStackConnector,
+)
+
+__all__ = [
+    "ActiveVacanciesConnector",
+    "ApiShConnector",
+    "ApifyConnector",
+    "BraveSearchConnector",
+    "BudgetGuard",
+    "CareerAmplifierConnector",
+    "CareerSitesJobSpyConnector",
+    "CoresignalConnector",
+    "FantasticJobsConnector",
+    "FirecrawlConnector",
+    "HeadcountLabsConnector",
+    "HirebaseConnector",
+    "JobvettaConnector",
+    "NavNorwayConnector",
+    "PredictLeadsConnector",
+    "SerpAPIConnector",
+    "TavilyConnector",
+    "TechmapConnector",
+    "TheirStackConnector",
+]

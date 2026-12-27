@@ -864,6 +864,31 @@ class ExternalApplyActuator:
         # Validate domain before opening browser tab
         self.validate_target_domain(target_url)
 
+        # Anti-detection: random pause before navigating (simulates human browsing)
+        def _anti_detection_delay() -> float:
+            import random as _rnd
+            _ad = getattr(self.cfg, "anti_detection", None)
+            if isinstance(_ad, dict):
+                _enabled = _ad.get("enabled", True)
+                _pr = _ad.get("random_pause_range", [2000, 6000])
+            elif _ad is not None:
+                _enabled = getattr(_ad, "enabled", True)
+                _pr = getattr(_ad, "random_pause_range", [2000, 6000])
+            else:
+                _enabled = True
+                _pr = [2000, 6000]
+            if not _enabled or not isinstance(_pr, (list, tuple)) or len(_pr) < 2:
+                return 0.0
+            _lo, _hi = int(_pr[0]), int(_pr[1])
+            if _hi < _lo:
+                _lo, _hi = _hi, _lo
+            return _rnd.uniform(_lo, _hi) / 1000
+
+        _delay = _anti_detection_delay()
+        if _delay > 0:
+            await asyncio.sleep(_delay)
+            logger.debug(f"[browser]Anti-detection pause: {_delay:.1f}s before navigation[/browser]")
+
         logger.info(
             f"[browser]🌐 External Apply: '{job.title}' @ '{job.company}' -> {target_url[:50]}...[/browser]"
         )
@@ -911,7 +936,7 @@ class ExternalApplyActuator:
 
             # Fast check: If portal requires candidate login or account creation, handle according to user policy
             login_pol = getattr(getattr(self.cfg, "apply", None), "login_portal_policy", "skip_portal")
-            from src.browser.proof_audit import verify_submission_status
+            from src.browser.proof_audit import capture_proof_screenshot, verify_submission_status
             pre_login_check = await verify_submission_status(tab)
             if pre_login_check.get("reason_code") == "ACCOUNT_REQUIRED":
                 if login_pol == "skip_portal":
@@ -1020,7 +1045,6 @@ class ExternalApplyActuator:
                     break
                 await human_delay(2000, 3500)
 
-            from src.browser.proof_audit import capture_proof_screenshot, verify_submission_status
 
             # Strict Form Verification: Verify form was actually opened and populated
             if total_filled_fields == 0 and not resume_uploaded:
@@ -1249,6 +1273,10 @@ class ExternalApplyActuator:
             return False
         finally:
             try:
+                # Anti-detection: random pause after application before closing tab
+                _dl2 = _anti_detection_delay()
+                if _dl2 > 0:
+                    await asyncio.sleep(_dl2)
                 await tab.close()
             except Exception:
                 pass

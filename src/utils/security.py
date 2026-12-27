@@ -92,7 +92,7 @@ def delete_user_account_and_data(
     # function still returned True).
     files_purged = True
     if user_storage_dir is None:
-        user_storage_dir = Path("data/users") / str(user_id)
+        user_storage_dir = Path(os.getenv("AUTOBOT_DATA_DIR","data")) / "users" / str(user_id)
     if user_storage_dir.exists():
         shutil.rmtree(user_storage_dir, ignore_errors=True)
         if user_storage_dir.exists():

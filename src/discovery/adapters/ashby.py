@@ -6,6 +6,7 @@ and granular individual item error isolation.
 """
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 import json
 from typing import Any, Dict, List, Optional
@@ -27,6 +28,7 @@ from src.discovery.security import (
     validate_ats_url,
     validate_board_slug,
 )
+from src.discovery.verification.freshness_intl import utc_now_iso
 from src.matching.eligibility import resolve_job_country
 from src.utils.logger import logger
 
@@ -34,7 +36,7 @@ from src.utils.logger import logger
 class AshbyAdapter(BaseJobSourceAdapter):
     """Adapter for fetching public postings from Ashby Job Board API with error isolation."""
 
-    BASE_URL = "https://api.ashbyhq.com/posting-api/job-board/{org}"
+    BASE_URL = "https://api.ashbyhq.com/posting-api/job-board/{org}?includeCompensation=true"
 
     def __init__(self, config: JobSourceConfig):
         super().__init__(config)
@@ -63,11 +65,22 @@ class AshbyAdapter(BaseJobSourceAdapter):
             close_session = True
 
         payload: Any = None
+        self.last_not_modified = False
+        self.response_etag = ""
+        self.response_last_modified = ""
         for attempt in range(2):
             try:
-                headers = {"User-Agent": "AutoBot/2.3.1 (+https://github.com/autobot-platform)"}
-                timeout = aiohttp.ClientTimeout(total=20, connect=5, sock_read=15)
+                headers = {
+                    "User-Agent": "AutoBot/2.3.1 (+https://github.com/autobot-platform)",
+                    "Accept-Encoding": "gzip, deflate",
+                }
+                if getattr(self, "_conditional_headers", None):
+                    headers.update(self._conditional_headers)
+                timeout = aiohttp.ClientTimeout(total=25, connect=10, sock_read=15)
                 async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
+                    if resp.status == 304:
+                        self.last_not_modified = True
+                        return []
                     if resp.status == 429:
                         logger.warning(f"Rate limited (HTTP 429) by Ashby for '{org}'. Attempt {attempt+1}/2.")
                         if attempt == 0:
@@ -84,6 +97,10 @@ class AshbyAdapter(BaseJobSourceAdapter):
                         logger.warning(f"Ashby API returned HTTP {resp.status} for organization '{org}'")
                         return []
 
+                    hdrs = getattr(resp, "headers", None)
+                    if isinstance(hdrs, Mapping):
+                        self.response_etag = str(hdrs.get("ETag") or "").strip()
+                        self.response_last_modified = str(hdrs.get("Last-Modified") or "").strip()
                     try:
                         payload = await safe_read_json(resp, MAX_RESPONSE_BYTES)
                     except SSRFValidationError as e:
@@ -114,7 +131,7 @@ class AshbyAdapter(BaseJobSourceAdapter):
             return []
 
         normalized: List[NormalizedJob] = []
-        now_iso = datetime.now().isoformat()
+        now_iso = utc_now_iso()
 
         for item in raw_jobs:
             if not isinstance(item, dict):

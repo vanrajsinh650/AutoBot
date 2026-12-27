@@ -60,7 +60,7 @@ class BrowserBridge:
 
     async def start(self) -> None:
         """Launch browser and initialize actuators."""
-        self.manager = BrowserManager(cfg=self.cfg, env=self.env)
+        self.manager = BrowserManager(cfg=self.cfg, env=self.env, fresh_profile=True)
         await self.manager.start()
 
         self.navigator = LinkedInNavigator(

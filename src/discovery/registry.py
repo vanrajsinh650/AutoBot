@@ -7,16 +7,42 @@ normalizes, deduplicates, and tracks job freshness, sync runs & authoritative ex
 import asyncio
 from datetime import datetime
 import json
+import threading
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import aiohttp
 
 from src.discovery.adapters.ashby import AshbyAdapter
+from src.discovery.adapters.bamboohr import BambooHRAdapter
 from src.discovery.adapters.base import BaseJobSourceAdapter
+from src.discovery.adapters.breezy import BreezyAdapter
+from src.discovery.adapters.custom_site import CustomSiteAdapter
+from src.discovery.adapters.enterprise_ats import (
+    ADPRecruitingAdapter,
+    DayforceAdapter,
+    ICIMSAdapter,
+    JazzHRAdapter,
+    JobviteAdapter,
+    OracleRecruitingAdapter,
+    RecruitCRMAdapter,
+    SAPSuccessFactorsAdapter,
+    TaleoAdapter,
+    UKGAdapter,
+    ZohoRecruitAdapter,
+)
+from src.discovery.adapters.extended_ats import EXTENDED_ADAPTER_MAP
 from src.discovery.adapters.greenhouse import GreenhouseAdapter
 from src.discovery.adapters.lever import LeverAdapter
 from src.discovery.adapters.manual import ManualJobAdapter
+from src.discovery.adapters.personio import PersonioAdapter
+from src.discovery.adapters.pinpoint import PinpointAdapter
+from src.discovery.adapters.recruitee import RecruiteeAdapter
+from src.discovery.adapters.rippling import RipplingAdapter
+from src.discovery.adapters.smartrecruiters import SmartRecruitersAdapter
+from src.discovery.adapters.teamtailor import TeamtailorAdapter
+from src.discovery.adapters.workable import WorkableAdapter
+from src.discovery.adapters.workday import WorkdayAdapter
 from src.discovery.board_registry import BoardRegistry
 from src.discovery.models import EmploymentType, JobSourceConfig, NormalizedJob, SourceType
 from src.storage.db import get_db_connection, get_db_path, init_db
@@ -24,16 +50,37 @@ from src.utils.logger import logger
 
 
 class FetchSourceResult(tuple):
-    """3-tuple subclass preserving (src, jobs, error) unpacking with is_complete attribute."""
+    """3-tuple subclass preserving (src, jobs, error) unpacking with is_complete and ETag metadata."""
 
-    def __new__(cls, src: JobSourceConfig, jobs: Optional[List[NormalizedJob]], error: Optional[Exception], is_complete: bool = False):
+    def __new__(
+        cls,
+        src: JobSourceConfig,
+        jobs: Optional[List[NormalizedJob]],
+        error: Optional[Exception],
+        is_complete: bool = False,
+        not_modified: bool = False,
+        etag: str = "",
+        last_modified: str = "",
+    ):
         return super().__new__(cls, (src, jobs, error))
 
-    def __init__(self, src: JobSourceConfig, jobs: Optional[List[NormalizedJob]], error: Optional[Exception], is_complete: bool = False):
+    def __init__(
+        self,
+        src: JobSourceConfig,
+        jobs: Optional[List[NormalizedJob]],
+        error: Optional[Exception],
+        is_complete: bool = False,
+        not_modified: bool = False,
+        etag: str = "",
+        last_modified: str = "",
+    ):
         self.src = src
         self.jobs = jobs
         self.error = error
         self.is_complete = is_complete
+        self.not_modified = not_modified
+        self.etag = etag
+        self.last_modified = last_modified
 
 
 class JobDiscoveryEngine:
@@ -43,6 +90,7 @@ class JobDiscoveryEngine:
     """
 
     DEFAULT_SOURCES = []
+    _DB_WRITE_LOCK = threading.Lock()
 
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or get_db_path()
@@ -78,23 +126,46 @@ class JobDiscoveryEngine:
             concurrency_limit=config.concurrency_limit,
         )
 
-    def get_sources(self) -> List[JobSourceConfig]:
+    def get_sources(self, *, limit: int = 500, offset: int = 0) -> List[JobSourceConfig]:
         """Return all registered job sources, syncing with SQLite registry."""
-        persisted = self.board_registry.get_boards(active_only=False)
-        if persisted:
+        persisted = self.board_registry.get_boards(active_only=False, limit=limit, offset=offset)
+        if persisted or offset:
             return persisted
         return list(self._sources)
 
+    _ADAPTER_MAP = {
+        SourceType.GREENHOUSE: GreenhouseAdapter,
+        SourceType.LEVER: LeverAdapter,
+        SourceType.ASHBY: AshbyAdapter,
+        SourceType.SMARTRECRUITERS: SmartRecruitersAdapter,
+        SourceType.PINPOINT: PinpointAdapter,
+        SourceType.PERSONIO: PersonioAdapter,
+        SourceType.TEAMTAILOR: TeamtailorAdapter,
+        SourceType.BAMBOOHR: BambooHRAdapter,
+        SourceType.WORKDAY: WorkdayAdapter,
+        SourceType.WORKABLE: WorkableAdapter,
+        SourceType.RECRUITEE: RecruiteeAdapter,
+        SourceType.RIPPLING: RipplingAdapter,
+        SourceType.BREEZY: BreezyAdapter,
+        SourceType.ICIMS: ICIMSAdapter,
+        SourceType.ORACLE_RECRUITING: OracleRecruitingAdapter,
+        SourceType.SAP_SUCCESSFACTORS: SAPSuccessFactorsAdapter,
+        SourceType.TALEO: TaleoAdapter,
+        SourceType.JOBVITE: JobviteAdapter,
+        SourceType.JAZZHR: JazzHRAdapter,
+        SourceType.UKG: UKGAdapter,
+        SourceType.DAYFORCE: DayforceAdapter,
+        SourceType.ADP_RECRUITING: ADPRecruitingAdapter,
+        SourceType.ZOHO_RECRUIT: ZohoRecruitAdapter,
+        SourceType.RECRUIT_CRM: RecruitCRMAdapter,
+        SourceType.CUSTOM_WEBSITE: CustomSiteAdapter,
+        **EXTENDED_ADAPTER_MAP,
+    }
+
     def _get_adapter(self, config: JobSourceConfig) -> BaseJobSourceAdapter:
         """Instantiate the appropriate adapter for a configuration."""
-        if config.source_type == SourceType.GREENHOUSE:
-            return GreenhouseAdapter(config)
-        elif config.source_type == SourceType.LEVER:
-            return LeverAdapter(config)
-        elif config.source_type == SourceType.ASHBY:
-            return AshbyAdapter(config)
-        else:
-            return ManualJobAdapter(config)
+        adapter_cls = self._ADAPTER_MAP.get(config.source_type, ManualJobAdapter)
+        return adapter_cls(config)
 
     async def _fetch_single_source(
         self,
@@ -109,13 +180,28 @@ class JobDiscoveryEngine:
         async with sem:
             adapter = self._get_adapter(src)
             try:
+                adapter._conditional_headers = self.board_registry.get_http_cache_headers(
+                    src.source_type.value,
+                    src.board_token_or_slug,
+                )
+            except Exception:
+                adapter._conditional_headers = {}
+            try:
                 if hasattr(adapter, "fetch_jobs_detailed"):
                     jobs, is_complete = await adapter.fetch_jobs_detailed(session=session)
                 else:
                     jobs = await adapter.fetch_jobs(session=session)
                     is_complete = getattr(adapter, "is_last_sync_complete", True)
 
-                return FetchSourceResult(src, jobs, None, is_complete=is_complete)
+                return FetchSourceResult(
+                    src,
+                    jobs,
+                    None,
+                    is_complete=is_complete,
+                    not_modified=bool(getattr(adapter, "last_not_modified", False)),
+                    etag=str(getattr(adapter, "response_etag", "") or ""),
+                    last_modified=str(getattr(adapter, "response_last_modified", "") or ""),
+                )
             except Exception as e:
                 logger.warning(f"Error fetching from {src.name} ({src.board_token_or_slug}): {e}")
                 self.board_registry.record_sync_failure(
@@ -156,25 +242,29 @@ class JobDiscoveryEngine:
         if sources is not None:
             target_sources = sources
         else:
-            db_sources = self.board_registry.get_boards(active_only=True)
-            target_sources = db_sources if db_sources else [s for s in self._sources if s.is_active]
+            target_sources = await asyncio.to_thread(self.board_registry.get_due_boards_batch, 20)
 
+        self.failed_sources = 0
         discovered_jobs: List[NormalizedJob] = []
 
         async with aiohttp.ClientSession() as session:
-            tasks = [self._fetch_single_source(src, session) for src in target_sources]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for start in range(0, len(target_sources), 6):
+                tasks = [self._fetch_single_source(src, session) for src in target_sources[start:start + 6]]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
 
-            for item in results:
-                if isinstance(item, Exception):
-                    logger.warning(f"Discovery task exception: {item}")
-                    continue
-                src, jobs, err = item
-                is_complete = getattr(item, "is_complete", False)
-                if err is None and isinstance(jobs, list):
-                    # Successfully fetched: persist with explicit completeness status
-                    self.persist_and_update_freshness(src, jobs, is_complete=is_complete)
-                    discovered_jobs.extend(jobs)
+                for item in results:
+                    if isinstance(item, Exception):
+                        self.failed_sources += 1
+                        logger.warning(f"Discovery task exception: {item}")
+                        continue
+                    src, jobs, err = item
+                    is_complete = getattr(item, "is_complete", False)
+                    if err is None and isinstance(jobs, list):
+                        # Successfully fetched: persist with explicit completeness status
+                        await asyncio.to_thread(self.persist_and_update_freshness, src, jobs, is_complete=is_complete)
+                        discovered_jobs.extend(jobs)
+                    else:
+                        self.failed_sources += 1
 
         # Filter by keywords if specified
         if keywords:
@@ -218,8 +308,9 @@ class JobDiscoveryEngine:
            the commit transaction; abort immediately if the lease was lost or expired.
         """
         init_db(self.db_path)
+        from src.discovery.verification.freshness_intl import utc_now_iso
         now = datetime.now()
-        now_iso = now.isoformat()
+        now_iso = utc_now_iso()
         sync_id = sync_run_id or f"sync_{source.source_type.value}_{source.board_token_or_slug}_{int(now.timestamp() * 1000)}"
         newly_saved: List[NormalizedJob] = []
         updated_count = 0
@@ -228,7 +319,11 @@ class JobDiscoveryEngine:
         source_prefix = f"{source.source_type.value}:{source.board_token_or_slug}:"
         resource_key = f"{source.source_type.value}:{source.board_token_or_slug}"
 
-        with get_db_connection(self.db_path) as conn:
+        if not hasattr(self, "_orchestrator") or self._orchestrator.db_path != self.db_path:
+            from src.discovery.orchestrator import DiscoveryOrchestrator
+            self._orchestrator = DiscoveryOrchestrator(self.db_path)
+
+        with self._DB_WRITE_LOCK, get_db_connection(self.db_path) as conn:
             conn.execute("BEGIN IMMEDIATE")
             # Lease fencing check: verify worker still owns the unexpired lease before committing
             if lease_token:
@@ -238,19 +333,46 @@ class JobDiscoveryEngine:
                         f"Fencing violation: Worker token '{lease_token}' lost lease ownership for '{resource_key}'. "
                         "Synchronization commit and job expiration aborted to prevent stale overwrites."
                     )
-            # 1. Fetch currently active jobs for this source from database
+            # 1. Fetch currently active jobs & canonical ids for this source from database
             active_db_rows = conn.execute(
-                "SELECT id, stable_id, status FROM jobs WHERE stable_id LIKE ?",
+                "SELECT id, stable_id, status, source_updated_at FROM jobs WHERE stable_id LIKE ?",
                 (f"{source_prefix}%",),
             ).fetchall()
             db_job_map = {r["stable_id"]: r for r in active_db_rows}
+            canon_existing_ids = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT ats_job_id FROM canonical_jobs WHERE ats_provider = ? AND ats_tenant = ?",
+                    (source.source_type.value.lower(), source.board_token_or_slug.lower()),
+                ).fetchall()
+            }
+            unchanged_stable_ids: list[str] = []
+            unchanged_canon_jids: list[str] = []
 
             fetched_ids = {j.stable_id for j in active_jobs}
+            seen_batch_sids: set[str] = set()
 
-            # 2. Process fetched active jobs: insert new, update existing
+            # 2. Process fetched active jobs: insert new, update changed, bulk-touch unchanged
             for job in active_jobs:
+                if job.stable_id in seen_batch_sids:
+                    continue
+                seen_batch_sids.add(job.stable_id)
                 fp = job.fingerprint or job.compute_fingerprint()
-                if job.stable_id in db_job_map:
+                existing_row = db_job_map.get(job.stable_id)
+                ats_jid_fast = job.stable_id.split(":", 2)[-1]
+                if (
+                    existing_row is not None
+                    and existing_row["status"] == "active"
+                    and job.source_updated_at
+                    and existing_row["source_updated_at"] == job.source_updated_at
+                    and ats_jid_fast in canon_existing_ids
+                ):
+                    unchanged_stable_ids.append(job.stable_id)
+                    unchanged_canon_jids.append(ats_jid_fast)
+                    updated_count += 1
+                    continue
+
+                if existing_row is not None or conn.execute("SELECT 1 FROM jobs WHERE stable_id = ?", (job.stable_id,)).fetchone():
                     # Update existing vacancy
                     conn.execute(
                         """
@@ -275,6 +397,8 @@ class JobDiscoveryEngine:
                         ),
                     )
                     updated_count += 1
+                    legacy_row_id = None
+                    clean_app_url = job.application_url
                 else:
                     # Check fingerprint deduplication before inserting
                     fp_row = conn.execute(
@@ -300,7 +424,7 @@ class JobDiscoveryEngine:
                     )
                     clean_app_url = direct_apply_url if (direct_apply_url and not any(li in direct_apply_url.lower() for li in ("linkedin.com", "lnkd.in"))) else job.application_url
 
-                    conn.execute(
+                    cur_ins = conn.execute(
                         """
                         INSERT INTO jobs (
                             stable_id, source_name, title, company, description,
@@ -337,6 +461,49 @@ class JobDiscoveryEngine:
                         ),
                     )
                     newly_saved.append(job)
+                    legacy_row_id = cur_ins.lastrowid
+
+                # Unify into canonical_jobs & application_forms
+                try:
+                    ats_jid = job.stable_id.split(":", 2)[-1]
+                    req_id = str((job.raw_data or {}).get("requisition_id") or "")
+                    self._orchestrator.record_board_sync_into_canonical(
+                        conn,
+                        provider=source.source_type.value,
+                        board_slug=source.board_token_or_slug,
+                        company_name=job.company,
+                        title=job.title,
+                        job_url=str((job.raw_data or {}).get("absolute_url") or (job.raw_data or {}).get("job_url") or job.application_url),
+                        apply_url=clean_app_url,
+                        ats_job_id=ats_jid,
+                        requisition_id=req_id,
+                        location=job.location,
+                        country=job.country,
+                        workplace_type=job.workplace_type,
+                        employment_type=job.employment_type.value,
+                        description=job.description,
+                        posted_at=job.publication_date,
+                        expires_at=job.expires_at,
+                        raw_data=job.raw_data,
+                        legacy_job_id=legacy_row_id,
+                    )
+                except Exception as canon_err:
+                    logger.debug(f"[discovery] Canonical sync note for {job.stable_id}: {canon_err}")
+
+            # Bulk-touch unchanged jobs & canonical last_seen_at in chunks (avoids slow per-row upserts)
+            if unchanged_stable_ids:
+                conn.executemany(
+                    "UPDATE jobs SET last_verified_at = ? WHERE stable_id = ?",
+                    [(now_iso, sid) for sid in unchanged_stable_ids],
+                )
+            if unchanged_canon_jids:
+                conn.executemany(
+                    "UPDATE canonical_jobs SET last_seen_at = ?, last_verified_at = ? WHERE ats_provider = ? AND ats_tenant = ? AND ats_job_id = ?",
+                    [
+                        (now_iso, now_iso, source.source_type.value.lower(), source.board_token_or_slug.lower(), jid)
+                        for jid in unchanged_canon_jids
+                    ],
+                )
 
             # 3. Detect Expired Vacancies (Strictly Gated by is_complete):
             if is_complete:
@@ -345,6 +512,18 @@ class JobDiscoveryEngine:
                         conn.execute(
                             "UPDATE jobs SET status = 'expired', last_verified_at = ? WHERE stable_id = ?",
                             (now_iso, stable_id),
+                        )
+                        ats_jid = stable_id.split(":", 2)[-1]
+                        conn.execute(
+                            """
+                            UPDATE canonical_jobs
+                            SET job_status = 'CLOSED',
+                                application_status = 'EXPIRED',
+                                closed_at = CASE WHEN closed_at = '' THEN ? ELSE closed_at END,
+                                updated_at = ?
+                            WHERE ats_provider = ? AND ats_tenant = ? AND ats_job_id = ?
+                            """,
+                            (now_iso, now_iso, source.source_type.value, source.board_token_or_slug.lower(), ats_jid),
                         )
                         expired_count += 1
                         logger.info(f"[discovery]Marked vacancy '{stable_id}' as expired (authoritative board sync omission).")
@@ -356,33 +535,35 @@ class JobDiscoveryEngine:
 
             conn.commit()
 
-        # Update board health and schedule next run
-        self.board_registry.record_sync_success(
-            source_type=source.source_type.value,
-            board_slug=source.board_token_or_slug,
-            retrieved_count=len(active_jobs),
-            expired_count=expired_count,
-            is_complete=is_complete,
-        )
+        with self._DB_WRITE_LOCK:
+            # Update board health and schedule next run (promotes frequent hirers automatically)
+            self.board_registry.record_sync_success(
+                source_type=source.source_type.value,
+                board_slug=source.board_token_or_slug,
+                retrieved_count=len(active_jobs),
+                expired_count=expired_count,
+                is_complete=is_complete,
+                jobs_added=len(newly_saved),
+            )
 
-        # Audit sync run in sync_runs table
-        status_str = "completed" if is_complete else "partial"
-        self.board_registry.record_sync_run(
-            sync_run_id=sync_id,
-            source_name=source.name,
-            source_type=source.source_type.value,
-            board_slug=source.board_token_or_slug,
-            status=status_str,
-            is_complete=is_complete,
-            total_retrieved=len(active_jobs),
-            new_jobs=len(newly_saved),
-            updated_jobs=updated_count,
-            duplicates_removed=duplicates_removed,
-            expired_jobs=expired_count,
-            error_message="" if is_complete else "Partial sync: incomplete pagination or truncated fetch",
-            started_at=now_iso,
-            completed_at=datetime.now().isoformat(),
-        )
+            # Audit sync run in sync_runs table
+            status_str = "completed" if is_complete else "partial"
+            self.board_registry.record_sync_run(
+                sync_run_id=sync_id,
+                source_name=source.name,
+                source_type=source.source_type.value,
+                board_slug=source.board_token_or_slug,
+                status=status_str,
+                is_complete=is_complete,
+                total_retrieved=len(active_jobs),
+                new_jobs=len(newly_saved),
+                updated_jobs=updated_count,
+                duplicates_removed=duplicates_removed,
+                expired_jobs=expired_count,
+                error_message="" if is_complete else "Partial sync: incomplete pagination or truncated fetch",
+                started_at=now_iso,
+                completed_at=datetime.now().isoformat(),
+            )
 
         return newly_saved
 
@@ -394,6 +575,10 @@ class JobDiscoveryEngine:
         init_db(self.db_path)
         newly_saved: List[NormalizedJob] = []
         now = datetime.now().isoformat()
+
+        if not hasattr(self, "_orchestrator") or self._orchestrator.db_path != self.db_path:
+            from src.discovery.orchestrator import DiscoveryOrchestrator
+            self._orchestrator = DiscoveryOrchestrator(self.db_path)
 
         with get_db_connection(self.db_path) as conn:
             for job in jobs:

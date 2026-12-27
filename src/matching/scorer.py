@@ -149,11 +149,13 @@ class DeterministicFitScorer:
 
         # Candidate skills
         candidate_skills_raw = (
-            candidate_profile.get("technical_skills", [])
-            + candidate_profile.get("primary_skills", [])
-            + candidate_profile.get("secondary_skills", [])
+            (candidate_profile.get("technical_skills") or [])
+            + (candidate_profile.get("primary_skills") or [])
+            + (candidate_profile.get("secondary_skills") or [])
         )
-        candidate_skills_set = {s.lower().strip() for s in candidate_skills_raw if s.strip()}
+        candidate_skills_set = {
+            str(s).lower().strip() for s in candidate_skills_raw if str(s).strip()
+        }
         candidate_skills_list = list(candidate_skills_set)
 
         # ── 1. Required Skill Coverage (35%) ─────────────────────────
@@ -193,7 +195,7 @@ class DeterministicFitScorer:
         # ── 2. Responsibilities Alignment (25%) ───────────────────────
         responsibilities = [r.strip() for r in job_reqs.responsibilities if r.strip()]
         candidate_exp_texts = []
-        for exp in candidate_profile.get("experience", []):
+        for exp in (candidate_profile.get("experience") or []):
             if isinstance(exp, dict):
                 candidate_exp_texts.extend(exp.get("bullets", []))
                 candidate_exp_texts.append(exp.get("role", ""))
@@ -227,9 +229,13 @@ class DeterministicFitScorer:
             responsibilities_score = 30.0
 
         # ── 3. Target Role Alignment (15%) ───────────────────────────
-        target_roles = [r.lower().strip() for r in candidate_preferences.get("target_roles", []) if r.strip()]
+        target_roles = [
+            str(r).lower().strip()
+            for r in ((candidate_preferences or {}).get("target_roles") or [])
+            if str(r).strip()
+        ]
         if not target_roles:
-            target_roles = [candidate_profile.get("headline", "").lower().strip() or "software engineer"]
+            target_roles = [(candidate_profile.get("headline") or "").lower().strip() or "software engineer"]
 
         job_title_clean = job_title.lower().strip()
         job_tokens = set(re.findall(r"\b[a-z]{3,}\b", job_title_clean))
@@ -260,7 +266,7 @@ class DeterministicFitScorer:
         # ── 4. Experience & Education (15%) ───────────────────────────
         # Estimate candidate years of experience from experience records
         candidate_years = 0.0
-        for exp in candidate_profile.get("experience", []):
+        for exp in (candidate_profile.get("experience") or []):
             candidate_years += 1.5  # average default per documented role
         if candidate_years == 0 and (candidate_profile.get("headline") or exp_corpus):
             candidate_years = 2.0
@@ -278,7 +284,7 @@ class DeterministicFitScorer:
             exp_score = 90.0
 
         # Degree check
-        edu_list = candidate_profile.get("education", [])
+        edu_list = candidate_profile.get("education") or []
         has_edu_evidence = bool(
             exp_corpus and any(k in exp_corpus for k in ("b.tech", "b.e.", "bachelor", "university", "college", "degree"))
         )
@@ -326,7 +332,7 @@ class DeterministicFitScorer:
                 })
         else:
             # Generate from candidate profile sections
-            for exp in candidate_profile.get("experience", [])[:2]:
+            for exp in (candidate_profile.get("experience") or [])[:2]:
                 if isinstance(exp, dict) and exp.get("role"):
                     evidence_references.append({
                         "section": "experience",

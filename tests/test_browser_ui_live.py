@@ -39,131 +39,80 @@ def _server_reachable(url: str) -> bool:
         return False
 
 
-async def run_live_browser_tests(page_url: str = DASHBOARD_URL):
-    from playwright.async_api import async_playwright
+async def run_live_browser_tests(page_url: str = DASHBOARD_URL, expected_portals=None):
+    """Read-only smoke check; supports empty databases and never opens employer sites."""
+    from urllib.parse import urlparse
 
-    print(f"🚀 Starting automated browser UI testing on {page_url} ...")
+    from playwright.async_api import async_playwright, expect
+
     ARTIFACTS_DIR.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as pw:
+        if not Path(pw.chromium.executable_path).exists():
+            pytest.skip("Playwright Chromium is not installed")
         browser = await pw.chromium.launch(headless=True)
-        context = await browser.new_context(viewport={"width": 1400, "height": 900})
-        page = await context.new_page()
+        try:
+            page = await browser.new_page(viewport={"width": 1400, "height": 900})
+            errors = []
+            api_failures = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("response", lambda response: api_failures.append(
+                f"{response.status} {response.url}"
+            ) if "/api/" in response.url and response.status >= 400 else None)
+            origin = urlparse(page_url).netloc
 
-        # Step 1: Navigate to Dashboard
-        await page.goto(page_url, wait_until="domcontentloaded")
-        await page.wait_for_timeout(1000)
-        print("✓ Page loaded.")
+            async def local_only(route):
+                if urlparse(route.request.url).netloc == origin:
+                    await route.continue_()
+                else:
+                    await route.abort()
 
-        # Step 2: Check Top Bar Watch Bot toggle
-        watch_bot_cb = await page.query_selector("#watch-bot-checkbox")
-        is_checked = await watch_bot_cb.is_checked() if watch_bot_cb else False
-        watch_label = await page.inner_text("#watch-bot-label") if await page.query_selector("#watch-bot-label") else ""
-        print(f"✓ Watch Bot Toggle: checked={is_checked}, label='{watch_label}'")
-        assert is_checked, "Watch Bot toggle should be checked/enabled by default!"
+            await page.route("**/*", local_only)
+            await page.goto(page_url, wait_until="domcontentloaded")
+            await expect(page.locator("#sse-text")).to_have_text("Telemetry connected")
+            await expect(page.locator("#watch-bot-checkbox, .btn-apply-single")).to_have_count(0)
 
-        # Step 3: Navigate to "Apply Portals & Links"
-        nav_btn = await page.query_selector("#nav-apply-portals")
-        assert nav_btn is not None, "Navigation button #nav-apply-portals not found!"
-        await nav_btn.click()
+            async with page.expect_response(lambda r: "/api/apply-portals?" in r.url and "limit=0" in r.url) as pending:
+                await page.locator('[data-view="apply-portals"]').click()
+            response = await pending.value
+            assert response.ok, await response.text()
+            portals = await response.json()
+            jobs = portals["jobs"]
+            if expected_portals is not None:
+                assert len(jobs) == expected_portals
+            await expect(page.locator(".portal-card")).to_have_count(len(jobs))
+            await expect(page.locator("#stat-apply-total")).to_have_text(str(portals["grand_total"]))
+            if jobs:
+                await page.locator(".btn-view-desc").first.click()
+                await expect(page.locator("#job-modal-overlay")).to_be_visible()
+                await expect(page.locator("#modal-job-title")).to_have_text(jobs[0]["title"])
+                await expect(page.locator("#modal-apply-link")).to_be_visible()
+                if not jobs[0].get("linkedin_url") and "linkedin" not in str(jobs[0].get("platform", "")).lower():
+                    await expect(page.locator("#modal-linkedin-link")).to_be_hidden()
+                await page.locator("#modal-close-btn").click()
+                await expect(page.locator("#job-modal-overlay")).to_be_hidden()
+            else:
+                await expect(page.locator("#portals-cards-grid")).to_contain_text("No portals match")
+            await page.screenshot(path=str(ARTIFACTS_DIR / "browser_portals_overview.png"),
+                                  animations="disabled")
 
-        # Wait for portal cards to load from API
-        await page.wait_for_selector(".portal-card", timeout=45000)
-        print("✓ Portal cards loaded from API.")
-
-        # Step 4: Verify Metric Cards
-        stat_total = await page.inner_text("#stat-apply-total")
-        stat_ext = await page.inner_text("#stat-apply-external")
-        stat_li_ext = await page.inner_text("#stat-apply-linkedin-ext")
-        stat_li_easy = await page.inner_text("#stat-apply-linkedin-easy")
-        print(f"✓ Metric Cards: Total={stat_total}, Direct ATS={stat_ext}, LinkedIn External={stat_li_ext}, Easy Apply={stat_li_easy}")
-
-        # Capture View 1: Main Portals View
-        shot1 = ARTIFACTS_DIR / "browser_portals_overview.png"
-        await page.screenshot(path=str(shot1), full_page=False)
-        print(f"📸 Captured: {shot1.name}")
-
-        # Step 5: Filter by Greenhouse
-        # Wait for dynamic platform pills to render
-        await page.wait_for_selector("button.platform-pill-btn", timeout=5000)
-        gh_pill = await page.query_selector("button.platform-pill-btn[data-platform='Greenhouse']")
-        if gh_pill:
-            await gh_pill.click()
-            await page.wait_for_selector(".portal-card", timeout=30000)
-            print("✓ Clicked 'Greenhouse' filter pill button.")
-        else:
-            await page.select_option("#portal-platform-select", "Greenhouse")
-            await page.wait_for_selector(".portal-card", timeout=30000)
-            print("✓ Selected 'Greenhouse' via platform dropdown.")
-
-        # Capture View 2: Filtered Greenhouse Cards
-        shot2 = ARTIFACTS_DIR / "browser_greenhouse_filtered.png"
-        await page.screenshot(path=str(shot2), full_page=False)
-        print(f"📸 Captured: {shot2.name}")
-
-        # Step 6: Verify Greenhouse cards have NO LinkedIn button
-        cards = await page.query_selector_all("#portals-cards-grid .portal-card")
-        print(f"✓ Found {len(cards)} Greenhouse portal cards rendered.")
-        assert len(cards) > 0, "Expected at least 1 Greenhouse card to be rendered!"
-
-        greenhouse_has_linkedin_btn = False
-        card_titles = []
-        for i, card in enumerate(cards[:6]):
-            title_el = await card.query_selector("h3")
-            card_title = (await title_el.inner_text()).strip() if title_el else f"Card #{i}"
-            card_titles.append(card_title)
-
-            # Check if any button or link inside contains "LinkedIn"
-            li_btn = await card.query_selector("a:has-text('LinkedIn'), button:has-text('LinkedIn')")
-            if li_btn:
-                is_vis = await li_btn.is_visible()
-                if is_vis:
-                    greenhouse_has_linkedin_btn = True
-                    print(f"⚠ Card '{card_title}' unexpectedly has a visible LinkedIn button!")
-
-            # Verify required action buttons exist
-            apply_form_btn = await card.query_selector("a:has-text('Apply Form')")
-            apply_bot_btn = await card.query_selector("button.btn-apply-single")
-            details_btn = await card.query_selector("button.btn-view-desc")
-
-            assert apply_form_btn is not None, f"Card '{card_title}' missing 'Apply Form ↗' button!"
-            assert apply_bot_btn is not None, f"Card '{card_title}' missing 'Apply ⚡' button!"
-            assert details_btn is not None, f"Card '{card_title}' missing 'View Details' button!"
-
-        if not greenhouse_has_linkedin_btn:
-            print(f"✅ CONFIRMED: ZERO Greenhouse cards contain a LinkedIn button across {len(card_titles)} inspected cards!")
-        else:
-            raise AssertionError("FAILURE: Greenhouse cards still contain a LinkedIn button!")
-
-        # Step 7: Test "View Details" Modal on first Greenhouse card
-        first_desc_btn = await cards[0].query_selector("button.btn-view-desc")
-        assert first_desc_btn is not None, "View Details button not found on first card!"
-        await first_desc_btn.click()
-        await page.wait_for_timeout(1000)
-
-        modal = await page.query_selector("#job-modal-overlay")
-        is_modal_vis = await modal.is_visible() if modal else False
-        print(f"✓ Job Details Modal opened: visible={is_modal_vis}")
-        assert is_modal_vis, "Modal overlay failed to open!"
-
-        # Verify Modal has NO LinkedIn button for Greenhouse job
-        modal_li = await page.query_selector("#modal-linkedin-link")
-        is_modal_li_vis = await modal_li.is_visible() if modal_li else False
-        print(f"✓ Modal LinkedIn button: visible={is_modal_li_vis} (expected False)")
-        assert not is_modal_li_vis, "Modal unexpectedly shows LinkedIn button for Greenhouse job!"
-
-        shot3 = ARTIFACTS_DIR / "browser_greenhouse_modal.png"
-        await page.screenshot(path=str(shot3), full_page=False)
-        print(f"📸 Captured: {shot3.name}")
-
-        # Close modal
-        close_btn = await page.query_selector("#job-modal-close")
-        if close_btn:
-            await close_btn.click()
-            await page.wait_for_timeout(500)
-            print("✓ Modal closed cleanly.")
-
-        await browser.close()
-        print("🎉 ALL BROWSER UI VERIFICATION TESTS PASSED SUCCESSFULLY!")
+            for view, endpoint in (
+                ("discovery", "/api/discovery/jobs"),
+                ("applications", "/api/jobs"),
+                ("profile", "/api/candidate/preferences"),
+                ("settings", "/api/learned-qa"),
+            ):
+                async with page.expect_response(lambda r, path=endpoint: urlparse(r.url).path == path) as pending:
+                    await page.locator(f'[data-view="{view}"]').click()
+                response = await pending.value
+                assert response.ok, await response.text()
+                await expect(page.locator(f"#view-{view}")).to_be_visible()
+            for view in ("matching", "packs", "mission"):
+                await page.locator(f'[data-view="{view}"]').click()
+                await expect(page.locator(f"#view-{view}")).to_be_visible()
+            assert not api_failures, api_failures
+            assert not errors, errors
+        finally:
+            await browser.close()
 
 
 @pytest.mark.asyncio

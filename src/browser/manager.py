@@ -5,6 +5,7 @@ with automatic health-check fallback to Chromium.
 """
 
 import os
+import random
 from pathlib import Path
 from typing import Optional, Union
 
@@ -34,12 +35,20 @@ class BrowserManager:
         backend: Optional[str] = None,
         user_id: Optional[int] = None,
         executable_path: Optional[Union[str, Path]] = None,
+        fresh_profile: bool = True,
     ):
         self.cfg = cfg or get_config()
         self.env = env or get_env()
         self.session_file = Path(session_file) if session_file else DEFAULT_SESSION_FILE
         self.session_dir = self.session_file.parent
-        self.user_data_dir = Path(user_data_dir) if user_data_dir else DEFAULT_USER_DATA_DIR
+        self.fresh_profile = fresh_profile
+        if user_data_dir is not None:
+            self.user_data_dir: Optional[Path] = Path(user_data_dir)
+        elif fresh_profile:
+            # Defer ephemeral profile creation to ChromiumBackend.start() so unused managers do not leak directories.
+            self.user_data_dir = None
+        else:
+            self.user_data_dir = DEFAULT_USER_DATA_DIR
         self.user_id = user_id or 1
         self.executable_path = executable_path
 
@@ -117,6 +126,7 @@ class BrowserManager:
             user_data_dir=self.user_data_dir,
             headless=self.headless,
             executable_path=self.executable_path,
+            fresh_profile=self.fresh_profile,
         )
 
     @property
@@ -189,6 +199,25 @@ class BrowserManager:
                 await self.backend.start()
         else:
             await self.backend.start()
+
+    async def random_pause(self) -> None:
+        """Anti-detection: sleep for a random interval between applications."""
+        import asyncio
+        ad = getattr(self.cfg, "anti_detection", None)
+        if isinstance(ad, dict):
+            enabled = ad.get("enabled", True)
+            pause_range = ad.get("random_pause_range", [2000, 6000])
+        else:
+            enabled = getattr(ad, "enabled", True) if ad is not None else True
+            pause_range = getattr(ad, "random_pause_range", [2000, 6000]) if ad is not None else [2000, 6000]
+        if not enabled or not isinstance(pause_range, (list, tuple)) or len(pause_range) < 2:
+            return
+        lo, hi = int(pause_range[0]), int(pause_range[1])
+        if hi < lo:
+            lo, hi = hi, lo
+        delay = random.uniform(lo, hi) / 1000
+        await asyncio.sleep(delay)
+        logger.debug(f"[browser]Anti-detection random pause: {delay:.1f}s[/browser]")
 
     @staticmethod
     def verify_safe_url(url: str) -> None:

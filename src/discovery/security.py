@@ -18,11 +18,68 @@ from src.discovery.models import SourceType
 from src.utils.logger import logger
 
 
-# Strictly permitted domains per ATS platform
+# Strictly permitted domains per ATS platform (supports exact host or "*.suffix" wildcard)
 PERMITTED_ATS_DOMAINS = {
-    SourceType.GREENHOUSE: {"boards-api.greenhouse.io", "boards.greenhouse.io"},
-    SourceType.LEVER: {"api.lever.co", "jobs.lever.co"},
+    SourceType.GREENHOUSE: {"boards-api.greenhouse.io", "boards.greenhouse.io", "job-boards.greenhouse.io", "boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io"},
+    SourceType.LEVER: {"api.lever.co", "jobs.lever.co", "jobs.eu.lever.co", "api.eu.lever.co"},
     SourceType.ASHBY: {"api.ashbyhq.com", "jobs.ashbyhq.com"},
+    SourceType.SMARTRECRUITERS: {"api.smartrecruiters.com", "jobs.smartrecruiters.com", "careers.smartrecruiters.com"},
+    SourceType.PINPOINT: {"*.pinpointhq.com"},
+    SourceType.PERSONIO: {"*.jobs.personio.de", "*.jobs.personio.com"},
+    SourceType.TEAMTAILOR: {"*.teamtailor.com"},
+    SourceType.BAMBOOHR: {"*.bamboohr.com"},
+    SourceType.WORKDAY: {"*.myworkdayjobs.com", "*.myworkdaysite.com"},
+    SourceType.WORKABLE: {"apply.workable.com", "*.workable.com"},
+    SourceType.RECRUITEE: {"*.recruitee.com"},
+    SourceType.RIPPLING: {"ats.rippling.com"},
+    SourceType.BREEZY: {"*.breezy.hr"},
+    SourceType.ICIMS: {"*.icims.com"},
+    SourceType.ORACLE_RECRUITING: {"*.oraclecloud.com"},
+    SourceType.SAP_SUCCESSFACTORS: {"*.successfactors.com", "*.successfactors.eu", "*.jobs2web.com", "jobs.sap.com"},
+    SourceType.TALEO: {"*.taleo.net"},
+    SourceType.JOBVITE: {"jobs.jobvite.com"},
+    SourceType.JAZZHR: {"*.applytojob.com"},
+    SourceType.UKG: {"*.ultipro.com", "*.ultipro.ca", "*.ukg.com"},
+    SourceType.DAYFORCE: {"*.dayforcehcm.com"},
+    SourceType.ADP_RECRUITING: {"workforcenow.adp.com", "recruiting.adp.com"},
+    SourceType.ZOHO_RECRUIT: {"*.zohorecruit.com", "*.zohorecruit.in", "*.zohorecruit.eu"},
+    SourceType.RECRUIT_CRM: {"*.recruitcrm.io"},
+    # Phase 11 public ATS platforms
+    SourceType.PEOPLEFORCE: {"*.peopleforce.io"},
+    SourceType.MANATAL: {"api.manatal.com", "core.api.manatal.com", "www.careers-page.com", "*.careers-page.com"},
+    SourceType.TALEXIO: {"*.talexio.com"},
+    SourceType.JIBE: {"*.jibeapply.com"},
+    SourceType.EIGHTFOLD: {"*.eightfold.ai"},
+    SourceType.CAREERPLUG: {"*.careerplug.com"},
+    SourceType.LOXO: {"app.loxo.co"},
+    SourceType.APPLICANTPRO: {"*.applicantpro.com"},
+    SourceType.CLEARCOMPANY: {"apply.clearcompany.com", "*.hrmdirect.com"},
+    SourceType.FRESHTEAM: {"*.freshteam.com"},
+    SourceType.AVATURE: {"*.avature.net"},
+    SourceType.CAREERSPAGE: {"careerspage.io"},
+    SourceType.APPLICANTAI: {"applicantai.com"},
+    SourceType.GEM: {"jobs.gem.com", "api.gem.com"},
+    SourceType.JOIN: {"join.com"},
+    SourceType.JOBAPS: {"www.jobapscloud.com", "*.jobapscloud.com"},
+    SourceType.PAYLOCITY: {"recruiting.paylocity.com"},
+    SourceType.PAYCOM: {"www.paycomonline.net"},
+    SourceType.BRASSRING: {"*.brassring.com"},
+    SourceType.TALENTLYFT: {"*.talentlyft.com"},
+    SourceType.GETRO: {"*.getro.com", "jobs.sequoiacap.com"},
+    SourceType.SOFTGARDEN: {"*.softgarden.io"},
+    SourceType.DVINCI: {"*.dvinci-hr.com", "karriere.dvinci.de"},
+    SourceType.TRAKSTAR: {"*.hire.trakstar.com", "jsapi.recruiterbox.com"},
+    SourceType.HOMERUN: {"*.homerun.co", "feed.homerun.co"},
+    SourceType.DOVER: {"jobs.dover.com", "app.dover.com"},
+    SourceType.COMEET: {"www.comeet.com"},
+    SourceType.TALENTREEF: {"apply.jobappnetwork.com"},
+    SourceType.PAYCOR: {"recruitingbypaycor.com", "newton.newtonsoftware.com"},
+    SourceType.HIREHIVE: {"my.hirehive.io", "*.hirehive.com"},
+    SourceType.PARADOX: {"*.paradox.ai"},
+    SourceType.SAGEHR: {"*.sage.hr"},
+    SourceType.PYJAMAHR: {"api.pyjamahr.com", "jobs.pyjamahr.com"},
+    SourceType.GOHIRE: {"jobs.gohire.io"},
+    SourceType.ACQUIRETM: {"*.acquiretm.com"},
 }
 
 ALL_PERMITTED_DOMAINS: Set[str] = {
@@ -31,8 +88,8 @@ ALL_PERMITTED_DOMAINS: Set[str] = {
     for domain in domains
 }
 
-# Maximum allowable response size for an external ATS payload (10 MB decompressed)
-MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+# Maximum allowable response size for an external ATS payload (25 MB decompressed for large compensation boards)
+MAX_RESPONSE_BYTES = 25 * 1024 * 1024
 
 # Board slug / token validation regex (alphanumeric, hyphen, underscore only)
 SAFE_SLUG_REGEX = re.compile(r"^[a-zA-Z0-9_\-]+$")
@@ -171,6 +228,18 @@ def is_ip_safe_for_egress(ip_str: str) -> bool:
         return False
 
 
+def _is_hostname_allowed(hostname: str, allowed_domains: Set[str]) -> bool:
+    """Match hostname against exact domains or '*.suffix' wildcard patterns."""
+    if hostname in allowed_domains:
+        return True
+    for pattern in allowed_domains:
+        if pattern.startswith("*."):
+            suffix = pattern[2:]
+            if hostname != suffix and hostname.endswith("." + suffix):
+                return True
+    return False
+
+
 def validate_ats_url(url: str, expected_source_type: Optional[SourceType] = None) -> str:
     """
     Validate that an ATS API URL is safe against SSRF attacks:
@@ -203,7 +272,7 @@ def validate_ats_url(url: str, expected_source_type: Optional[SourceType] = None
         else ALL_PERMITTED_DOMAINS
     )
 
-    if hostname not in allowed_domains:
+    if not _is_hostname_allowed(hostname, allowed_domains):
         raise SSRFValidationError(
             f"Destination domain '{hostname}' is not a permitted public ATS endpoint. "
             f"Permitted domains: {sorted(list(allowed_domains))}"
@@ -357,3 +426,68 @@ async def safe_read_json(resp: Any, max_bytes: int = MAX_RESPONSE_BYTES) -> Any:
                 return json.loads(body.decode("utf-8", errors="replace"))
 
     raise SSRFValidationError("Unable to read JSON from response object.")
+
+
+async def safe_read_text(resp: Any, max_bytes: int = MAX_RESPONSE_BYTES) -> str:
+    """
+    Safely reads UTF-8 text (e.g. XML/RSS) from an aiohttp response with the same
+    connected-peer and decompressed-byte caps as safe_read_json.
+    """
+    validate_connected_peer(resp)
+
+    headers = getattr(resp, "headers", None)
+    if headers and hasattr(headers, "get") and type(headers).__name__ != "AsyncMock":
+        get_fn = getattr(headers, "get", None)
+        if callable(get_fn) and type(get_fn).__name__ != "AsyncMock" and not inspect.iscoroutinefunction(get_fn):
+            cl = headers.get("Content-Length")
+            if cl and not asyncio.iscoroutine(cl):
+                try:
+                    if int(cl) > max_bytes:
+                        raise SSRFValidationError(
+                            f"Response Content-Length ({cl} bytes) exceeded maximum allowed size of {max_bytes} bytes."
+                        )
+                except (ValueError, TypeError):
+                    pass
+
+    content = getattr(resp, "content", None)
+    has_real_content = False
+    if content and hasattr(content, "read"):
+        if type(content).__name__ == "AsyncMock" and not getattr(content.read, "side_effect", None):
+            has_real_content = isinstance(getattr(content.read, "return_value", None), (bytes, bytearray))
+        else:
+            has_real_content = True
+
+    if has_real_content:
+        chunks = []
+        total_decompressed = 0
+        while True:
+            read_coro = content.read(64 * 1024)
+            chunk = await read_coro if asyncio.iscoroutine(read_coro) or hasattr(read_coro, "__await__") else read_coro
+            if not chunk or not isinstance(chunk, (bytes, bytearray)):
+                break
+            total_decompressed += len(chunk)
+            if total_decompressed > max_bytes:
+                raise SSRFValidationError(
+                    f"Decompressed response stream exceeded maximum allowed size of {max_bytes} bytes."
+                )
+            chunks.append(chunk)
+        if chunks:
+            return b"".join(chunks).decode("utf-8", errors="replace")
+
+    if hasattr(resp, "text"):
+        text_res = resp.text()
+        res = await text_res if asyncio.iscoroutine(text_res) or hasattr(text_res, "__await__") else text_res
+        if isinstance(res, str):
+            if len(res.encode("utf-8")) > max_bytes:
+                raise SSRFValidationError(f"Response exceeded maximum allowed size of {max_bytes} bytes.")
+            return res
+
+    if hasattr(resp, "read"):
+        read_res = resp.read()
+        body = await read_res if asyncio.iscoroutine(read_res) or hasattr(read_res, "__await__") else read_res
+        if isinstance(body, (bytes, bytearray)):
+            if len(body) > max_bytes:
+                raise SSRFValidationError(f"Response exceeded maximum allowed size of {max_bytes} bytes.")
+            return body.decode("utf-8", errors="replace")
+
+    raise SSRFValidationError("Unable to read text from response object.")

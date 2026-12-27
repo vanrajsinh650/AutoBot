@@ -527,22 +527,23 @@ def resolve_company_direct_apply_url(
             if is_valid:
                 return sanitize_ats_url(discovered)
 
-    # 7. Requisition Equalizer for generic /careers/ directories
-    from src.browser.career_page_equalizer import is_generic_career_hub_url, resolve_career_hub_requisition_offline
-    if clean_url and is_generic_career_hub_url(clean_url) and clean_title:
-        try:
-            equalized = resolve_career_hub_requisition_offline(
-                hub_url=clean_url,
-                target_title=clean_title,
-                company=clean_comp,
-                location=location or "",
-            )
-            if equalized:
-                is_val, _ = is_valid_direct_ats_url(equalized, title=clean_title)
-                if is_val:
-                    return sanitize_ats_url(equalized)
-        except Exception:
-            pass
+    # 7. Requisition Equalizer for generic /careers/ directories (only during active discovery, never on read requests)
+    if auto_discover and clean_url and clean_title:
+        from src.browser.career_page_equalizer import is_generic_career_hub_url, resolve_career_hub_requisition_offline
+        if is_generic_career_hub_url(clean_url):
+            try:
+                equalized = resolve_career_hub_requisition_offline(
+                    hub_url=clean_url,
+                    target_title=clean_title,
+                    company=clean_comp,
+                    location=location or "",
+                )
+                if equalized:
+                    is_val, _ = is_valid_direct_ats_url(equalized, title=clean_title)
+                    if is_val:
+                        return sanitize_ats_url(equalized)
+            except Exception:
+                pass
 
     # 7. Authentic Preservation Fallback: Preserve original authentic URL
     # Never replace candidate job URLs with synthetic Google Search queries.

@@ -1,0 +1,422 @@
+# Canonical ATS Provider Registry (24+ ATS Providers + Custom Employer Websites)
+providers:
+  greenhouse:
+    label: Greenhouse
+    category: public_api
+    domains: ["boards-api.greenhouse.io", "boards.greenhouse.io", "job-boards.greenhouse.io"]
+    api_template: "https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true"
+    apply_strategy: embedded_or_absolute_url
+    auth_required: false
+  lever:
+    label: Lever
+    category: public_api
+    domains: ["api.lever.co", "jobs.lever.co"]
+    api_template: "https://api.lever.co/v0/postings/{slug}?mode=json"
+    apply_strategy: apply_url_field
+    auth_required: false
+  ashby:
+    label: Ashby
+    category: public_api
+    domains: ["api.ashbyhq.com", "jobs.ashbyhq.com"]
+    api_template: "https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    apply_strategy: apply_url_field
+    auth_required: false
+  smartrecruiters:
+    label: SmartRecruiters
+    category: public_api
+    domains: ["api.smartrecruiters.com", "jobs.smartrecruiters.com"]
+    api_template: "https://api.smartrecruiters.com/v1/companies/{slug}/postings"
+    apply_strategy: posting_apply_url
+    auth_required: false
+  pinpoint:
+    label: Pinpoint
+    category: public_feed
+    domains: ["*.pinpointhq.com"]
+    api_template: "https://{slug}.pinpointhq.com/postings.json"
+    apply_strategy: posting_url
+    auth_required: false
+  personio:
+    label: Personio
+    category: public_feed
+    domains: ["*.jobs.personio.de", "*.jobs.personio.com"]
+    api_template: "https://{slug}.jobs.personio.de/xml?language=en"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  teamtailor:
+    label: Teamtailor
+    category: public_feed
+    domains: ["*.teamtailor.com"]
+    api_template: "https://{slug}.teamtailor.com/jobs.rss"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  bamboohr:
+    label: BambooHR
+    category: public_feed
+    domains: ["*.bamboohr.com"]
+    api_template: "https://{slug}.bamboohr.com/careers/list"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  workday:
+    label: Workday
+    category: enterprise_portal
+    domains: ["*.myworkdayjobs.com", "*.wd1.myworkdayjobs.com", "*.wd3.myworkdayjobs.com", "*.wd5.myworkdayjobs.com"]
+    api_template: "https://{slug}.myworkdayjobs.com/wday/cxs/{slug}/External/jobs"
+    apply_strategy: workflow_or_auth_required
+    auth_required: true
+  workable:
+    label: Workable
+    category: public_widget
+    domains: ["apply.workable.com", "*.workable.com"]
+    api_template: "https://apply.workable.com/api/v1/widget/accounts/{slug}"
+    apply_strategy: application_url_field
+    auth_required: false
+  recruitee:
+    label: Recruitee
+    category: public_feed
+    domains: ["*.recruitee.com"]
+    api_template: "https://{slug}.recruitee.com/api/offers/"
+    apply_strategy: careers_apply_url_field
+    auth_required: false
+  rippling:
+    label: Rippling ATS
+    category: career_board
+    domains: ["ats.rippling.com"]
+    api_template: "https://ats.rippling.com/{slug}/jobs"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  breezy:
+    label: Breezy HR
+    category: career_board
+    domains: ["*.breezy.hr"]
+    api_template: "https://{slug}.breezy.hr/json"
+    apply_strategy: posting_apply_action
+    auth_required: false
+  icims:
+    label: iCIMS
+    category: enterprise_portal
+    domains: ["*.icims.com"]
+    api_template: "https://careers-{slug}.icims.com/jobs/search?ss=1"
+    apply_strategy: portal_or_session_required
+    auth_required: true
+  oracle_recruiting:
+    label: Oracle Recruiting Cloud
+    category: enterprise_portal
+    domains: ["*.oraclecloud.com"]
+    api_template: "https://{slug}.oraclecloud.com/hcmRestApi/resources/latest/recruitingCEJobRequisitions"
+    apply_strategy: candidate_experience_portal
+    auth_required: true
+  sap_successfactors:
+    label: SAP SuccessFactors
+    category: enterprise_portal
+    domains: ["*.successfactors.com", "*.successfactors.eu", "jobs.sap.com"]
+    api_template: "https://{slug}.successfactors.com/career"
+    apply_strategy: portal_or_session_required
+    auth_required: true
+  taleo:
+    label: Taleo
+    category: enterprise_portal
+    domains: ["*.taleo.net"]
+    api_template: "https://{slug}.taleo.net/careersection/ex/jobsearch.ftl"
+    apply_strategy: requisition_apply_url
+    auth_required: true
+  jobvite:
+    label: Jobvite
+    category: career_board
+    domains: ["jobs.jobvite.com"]
+    api_template: "https://jobs.jobvite.com/{slug}/jobs"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  jazzhr:
+    label: JazzHR
+    category: career_board
+    domains: ["*.applytojob.com"]
+    api_template: "https://{slug}.applytojob.com/apply"
+    apply_strategy: embedded_form
+    auth_required: false
+  ukg:
+    label: UKG Recruiting
+    category: enterprise_portal
+    domains: ["*.ultipro.com", "*.ukg.com"]
+    api_template: "https://recruiting.ultipro.com/{slug}"
+    apply_strategy: portal_or_session_required
+    auth_required: true
+  dayforce:
+    label: Dayforce
+    category: enterprise_portal
+    domains: ["*.dayforcehcm.com"]
+    api_template: "https://jobs.dayforcehcm.com/en-US/{slug}"
+    apply_strategy: portal_or_session_required
+    auth_required: true
+  adp_recruiting:
+    label: ADP Recruiting
+    category: enterprise_portal
+    domains: ["workforcenow.adp.com", "recruiting.adp.com"]
+    api_template: "https://workforcenow.adp.com/mascsr/default/careercenter/public/events/staffing/v1/job-requisitions"
+    apply_strategy: portal_or_session_required
+    auth_required: true
+  zoho_recruit:
+    label: Zoho Recruit
+    category: career_board
+    domains: ["*.zohorecruit.com", "*.zohorecruit.in", "*.zohorecruit.eu"]
+    api_template: "https://{slug}.zohorecruit.com/jobs/Careers"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  recruit_crm:
+    label: Recruit CRM
+    category: career_board
+    domains: ["*.recruitcrm.io"]
+    api_template: "https://app.recruitcrm.io/jobs/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  peopleforce:
+    label: PeopleForce
+    category: public_api
+    domains: ["*.peopleforce.io"]
+    api_template: "https://{slug}.peopleforce.io/careers"
+    apply_strategy: apply_url_field
+    auth_required: false
+  manatal:
+    label: Manatal
+    category: public_api
+    domains: ["api.manatal.com", "www.careers-page.com", "*.careers-page.com"]
+    api_template: "https://api.manatal.com/open/v3/career-page/{slug}/jobs/"
+    apply_strategy: apply_url_field
+    auth_required: false
+  talexio:
+    label: Talexio
+    category: public_api
+    domains: ["*.talexio.com"]
+    api_template: "https://{slug}.talexio.com/api/jobs"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  jibe:
+    label: Jibe (iCIMS Connect)
+    category: public_api
+    domains: ["*.jibeapply.com"]
+    api_template: "https://{slug}.jibeapply.com/api/jobs?page=1&limit=50"
+    apply_strategy: posting_apply_url
+    auth_required: false
+  eightfold:
+    label: Eightfold AI
+    category: public_api
+    domains: ["*.eightfold.ai"]
+    api_template: "https://{slug}.eightfold.ai/api/pcsx/search?domain={slug}.com&query=&location=&start=0"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  careerplug:
+    label: CareerPlug
+    category: career_board
+    domains: ["*.careerplug.com"]
+    api_template: "https://{slug}.careerplug.com/jobs?locale=en-US"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  loxo:
+    label: Loxo
+    category: career_board
+    domains: ["app.loxo.co"]
+    api_template: "https://app.loxo.co/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  applicantpro:
+    label: ApplicantPro
+    category: career_board
+    domains: ["*.applicantpro.com"]
+    api_template: "https://{slug}.applicantpro.com/jobs/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  clearcompany:
+    label: ClearCompany (incl. HRMDirect)
+    category: career_board
+    domains: ["apply.clearcompany.com", "*.hrmdirect.com"]
+    api_template: "https://apply.clearcompany.com/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  freshteam:
+    label: Freshteam
+    category: career_board
+    domains: ["*.freshteam.com"]
+    api_template: "https://{slug}.freshteam.com/jobs"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  avature:
+    label: Avature
+    category: enterprise_portal
+    domains: ["*.avature.net"]
+    api_template: "https://{slug}.avature.net/careers"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  careerspage:
+    label: CareersPage.io
+    category: career_board
+    domains: ["careerspage.io"]
+    api_template: "https://careerspage.io/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  applicantai:
+    label: ApplicantAI
+    category: career_board
+    domains: ["applicantai.com"]
+    api_template: "https://applicantai.com/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  gem:
+    label: Gem
+    category: career_board
+    domains: ["jobs.gem.com"]
+    api_template: "https://jobs.gem.com/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  join:
+    label: JOIN
+    category: career_board
+    domains: ["join.com"]
+    api_template: "https://join.com/companies/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  jobaps:
+    label: JobAps Government Portal
+    category: enterprise_portal
+    domains: ["www.jobapscloud.com", "*.jobapscloud.com"]
+    api_template: "https://www.jobapscloud.com/{slug}/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  paylocity:
+    label: Paylocity Recruiting
+    category: career_board
+    domains: ["recruiting.paylocity.com"]
+    api_template: "https://recruiting.paylocity.com/recruiting/jobs/All/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  paycom:
+    label: Paycom Recruiting
+    category: career_board
+    domains: ["www.paycomonline.net"]
+    api_template: "https://www.paycomonline.net/v4/ats/web.php/jobs?clientkey={slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  brassring:
+    label: BrassRing
+    category: enterprise_portal
+    domains: ["*.brassring.com"]
+    api_template: "https://sjobs.brassring.com/TGnewUI/Search/Home/Home?partnerid={slug}"
+    apply_strategy: schema_org_or_form_detection
+    auth_required: false
+  talentlyft:
+    label: TalentLyft
+    category: career_board
+    domains: ["*.talentlyft.com"]
+    api_template: "https://{slug}.talentlyft.com/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  getro:
+    label: Getro Talent Network
+    category: career_board
+    domains: ["*.getro.com", "jobs.sequoiacap.com"]
+    api_template: "https://{slug}.getro.com/jobs"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  softgarden:
+    label: Softgarden
+    category: career_board
+    domains: ["*.softgarden.io"]
+    api_template: "https://{slug}.softgarden.io/en/vacancies"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  dvinci:
+    label: d.vinci
+    category: career_board
+    domains: ["*.dvinci-hr.com", "karriere.dvinci.de"]
+    api_template: "https://{slug}.dvinci-hr.com/p/job_portals"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  trakstar:
+    label: Trakstar Hire
+    category: career_board
+    domains: ["*.hire.trakstar.com"]
+    api_template: "https://{slug}.hire.trakstar.com/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  homerun:
+    label: Homerun
+    category: career_board
+    domains: ["*.homerun.co"]
+    api_template: "https://{slug}.homerun.co/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  dover:
+    label: Dover
+    category: career_board
+    domains: ["jobs.dover.com", "app.dover.com"]
+    api_template: "https://jobs.dover.com/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  comeet:
+    label: Comeet
+    category: career_board
+    domains: ["www.comeet.com"]
+    api_template: "https://www.comeet.com/jobs/{slug}"
+    apply_strategy: embedded_or_absolute_url
+    auth_required: false
+  talentreef:
+    label: TalentReef
+    category: career_board
+    domains: ["apply.jobappnetwork.com"]
+    api_template: "https://apply.jobappnetwork.com/{slug}/en"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  paycor:
+    label: Paycor Recruiting
+    category: career_board
+    domains: ["recruitingbypaycor.com", "newton.newtonsoftware.com"]
+    api_template: "https://recruitingbypaycor.com/career/CareerHome.action?clientId={slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  hirehive:
+    label: HireHive
+    category: career_board
+    domains: ["my.hirehive.io", "*.hirehive.com"]
+    api_template: "https://my.hirehive.io/{slug}"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  paradox:
+    label: Paradox (Olivia)
+    category: enterprise_portal
+    domains: ["*.paradox.ai"]
+    api_template: "https://{slug}.paradox.ai/"
+    apply_strategy: portal_or_session_required
+    auth_required: true
+  sagehr:
+    label: SageHR
+    category: career_board
+    domains: ["*.sage.hr"]
+    api_template: "https://{slug}.sage.hr/jobs"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  pyjamahr:
+    label: PyjamaHR
+    category: public_feed
+    domains: ["api.pyjamahr.com", "jobs.pyjamahr.com"]
+    api_template: "https://api.pyjamahr.com/api/career/jobs/?company_slug={slug}"
+    apply_strategy: company_slug_job_url
+    auth_required: false
+  gohire:
+    label: GoHire
+    category: career_board
+    domains: ["jobs.gohire.io"]
+    api_template: "https://jobs.gohire.io/{slug}/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  acquiretm:
+    label: AcquireTM
+    category: career_board
+    domains: ["*.acquiretm.com"]
+    api_template: "https://{slug}.acquiretm.com/"
+    apply_strategy: job_detail_apply_action
+    auth_required: false
+  custom_website:
+    label: Custom Employer Website
+    category: custom_website
+    domains: []
+    api_template: ""
+    apply_strategy: schema_org_or_form_detection
+    auth_required: false

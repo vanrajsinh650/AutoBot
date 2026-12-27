@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import json
 import re
 import sqlite3
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from src.discovery.models import EmploymentType
 from src.matching.eligibility import EligibilityEngine, EligibilityStatus

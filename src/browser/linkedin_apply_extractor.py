@@ -449,7 +449,7 @@ async def resolve_job_direct_ats_url(job_url_or_id: str, timeout_sec: int = 15) 
     else:
         url = re.sub(r"https?://[a-z]{2,3}\.linkedin\.com", "https://www.linkedin.com", url)
 
-    mgr = BrowserManager(headless=True)
+    mgr = BrowserManager(headless=True, fresh_profile=True)
     try:
         await mgr.start()
         await mgr.page.goto(url, wait_until="domcontentloaded", timeout=min(timeout_sec * 1000, 15000))

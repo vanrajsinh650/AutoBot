@@ -1,0 +1,1147 @@
+# AutoBot Complete Source Manifest (Datasets, Open-Source Projects, External APIs, Crawlers, Hiring Signals)
+# Every source has explicit license, credentials, default budget behavior, and availability status.
+sources:
+  # ── Group A: Open Datasets & Open-Source Discovery ────────────────────────
+  storesignal:
+    category: dataset
+    name: StoreSignal ATS Job Boards
+    url: https://huggingface.co/datasets/storesignalhq/ats-job-boards
+    license: CC-BY-4.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.datasets.StoreSignalConnector
+    notes: Imports verified ATS company boards & public endpoints; attribution required.
+
+  latmay:
+    category: dataset
+    name: Latmay ATS Career Page URLs
+    url: https://huggingface.co/datasets/latmay/ats-career-page-urls
+    license: Dataset-Terms-Verify
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.datasets.LatmayConnector
+    notes: Normalizes and validates career/application URLs before importing boards.
+
+  lastround_ats:
+    category: dataset
+    name: LastRound ATS Directory
+    url: https://github.com/fyrosofttech/lastroundai-hiring-data/tree/main/ats-directory
+    license: Repo-License-Verify
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.datasets.LastRoundConnector
+    notes: Imports company-to-ATS mappings after source validation.
+
+  job_boards_gh:
+    category: dataset
+    name: mherzog4/job-boards
+    url: https://github.com/mherzog4/job-boards
+    license: Open-Source
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.datasets.JobBoardsRepoConnector
+
+  openapply:
+    category: dataset
+    name: OpenApply
+    url: https://github.com/edwarddgao/openapply
+    license: Open-Source
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.datasets.OpenApplyConnector
+
+  company_dataset:
+    category: dataset
+    name: pa-nuzz/company-dataset
+    url: https://github.com/pa-nuzz/company-dataset
+    license: Mixed-Verify
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: monthly
+    module: src.discovery.sources.datasets.CompanyDatasetConnector
+
+  open_jobs_data:
+    category: dataset
+    name: ConorsCode/open-jobs-data
+    url: https://github.com/ConorsCode/open-jobs-data
+    license: Open-Source
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.datasets.OpenJobsDataConnector
+
+  careerscout:
+    category: open_source_discovery
+    name: CareerScout
+    url: https://github.com/Ramcharan747/careerscout
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.datasets.CareerScoutConnector
+    notes: Discovers career pages, detects ATS platforms, and locates public job endpoints from domains.
+
+  freehire_compat:
+    category: open_source_discovery
+    name: FreeHire (Self-Hosted Compatible Logic)
+    url: https://github.com/strelov1/freehire
+    license: Open-Source-Repo-NonCommercial-Hosted-API
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    hosted_api_disabled_for_commercial: true
+    frequency: daily
+    module: src.discovery.sources.datasets.FreeHireCompatConnector
+    notes: Reuses self-hosted adapter/catalog logic only; hosted freehire.me API is non-commercial.
+
+  ats_scrapers:
+    category: open_source_discovery
+    name: kalil0321/ats-scrapers
+    url: https://github.com/kalil0321/ats-scrapers
+    license: Open-Source
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.datasets.AtsScrapersConnector
+
+  jobscrapper:
+    category: open_source_discovery
+    name: anishghanwat/JobScrapper
+    url: https://github.com/anishghanwat/JobScrapper
+    license: Open-Source
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.datasets.JobScrapperConnector
+
+  common_crawl:
+    category: web_index
+    name: Common Crawl CDX & Columnar Index
+    url: https://index.commoncrawl.org/
+    license: Public-Index
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: monthly
+    module: src.discovery.sources.datasets.CommonCrawlConnector
+    notes: Used strictly for company/board URL discovery, never as proof a job is still open.
+
+  open_ats_feed:
+    category: web_index
+    name: veresk06/open-ats-feed
+    url: https://github.com/veresk06/open-ats-feed
+    license: Open-Source
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: monthly
+    module: src.discovery.sources.datasets.OpenAtsFeedConnector
+
+  web_data_commons:
+    category: web_index
+    name: Web Data Commons (JobPosting)
+    url: https://webdatacommons.org/
+    license: Public-Structured-Data
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: monthly
+    module: src.discovery.sources.datasets.WebDataCommonsConnector
+
+  axmaier_ats_jobs:
+    category: dataset
+    name: axmaier/ats-jobs (Unverified Reference)
+    url: https://github.com/axmaier/ats-jobs
+    license: Unknown
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: pending_verification
+    module: src.discovery.sources.datasets.PendingVerificationConnector
+    notes: Kept in manifest as pending verification rather than installing unverified repo.
+
+  stillopen:
+    category: open_source_discovery
+    name: stillopen (Unverified Reference)
+    url: ""
+    license: Unknown
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: pending_verification
+    module: src.discovery.sources.datasets.PendingVerificationConnector
+    notes: Kept in manifest as pending verification rather than installing unverified repo.
+
+  # ── Group B: External Job & Search APIs (Zero-Spend by Default) ──────────
+  headcount_labs:
+    category: external_api
+    name: Headcount Labs API
+    url: https://headcountlabs.com/docs/
+    license: ODbL-Attribution
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: HEADCOUNT_LABS_API_KEY
+    paid: true
+    free_monthly_records: 100000
+    cost_per_1k_overage_usd: 0.01
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.HeadcountLabsConnector
+
+  theirstack:
+    category: external_api
+    name: TheirStack API
+    url: https://theirstack.com/en/docs/api-reference
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: THEIRSTACK_API_KEY
+    paid: true
+    free_monthly_records: 350
+    cost_per_1k_overage_usd: 54.0
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.TheirStackConnector
+
+  fantastic_jobs:
+    category: external_api
+    name: Fantastic.jobs API
+    url: https://developer.fantastic.jobs/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: FANTASTIC_JOBS_API_KEY
+    paid: true
+    free_monthly_records: 0
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.FantasticJobsConnector
+
+  predictleads:
+    category: external_api
+    name: PredictLeads API
+    url: https://docs.predictleads.com/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: PREDICTLEADS_API_KEY
+    paid: true
+    free_monthly_records: 0
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.PredictLeadsConnector
+
+  coresignal:
+    category: external_api
+    name: Coresignal Jobs API
+    url: https://coresignal.com/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: CORESIGNAL_API_KEY
+    paid: true
+    free_monthly_records: 0
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.CoresignalConnector
+
+  brave_search:
+    category: search_api
+    name: Brave Search API
+    url: https://brave.com/search/api/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: BRAVE_SEARCH_API_KEY
+    paid: true
+    free_monthly_records: 1000
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.BraveSearchConnector
+
+  tavily:
+    category: search_api
+    name: Tavily Search API
+    url: https://docs.tavily.com/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: TAVILY_API_KEY
+    paid: true
+    free_monthly_records: 1000
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.TavilyConnector
+
+  firecrawl:
+    category: search_api
+    name: Firecrawl API
+    url: https://docs.firecrawl.dev/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: FIRECRAWL_API_KEY
+    paid: true
+    free_monthly_records: 1000
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.FirecrawlConnector
+
+  apify:
+    category: search_api
+    name: Apify Actors API
+    url: https://apify.com/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: APIFY_API_TOKEN
+    paid: true
+    free_monthly_records: 500
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.ApifyConnector
+
+  career_sites_for_jobspy:
+    category: search_api
+    name: hiver-data/career-sites-for-jobspy (Metered Apify)
+    url: https://github.com/hiver-data/career-sites-for-jobspy
+    license: Metered-Apify-Actor
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: APIFY_API_TOKEN
+    paid: true
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.CareerSitesJobSpyConnector
+
+  # ── Group C: Hiring Signals & Public Portals ────────────────────────────
+  hacker_news:
+    category: hiring_signal
+    name: Hacker News Who Is Hiring
+    url: https://github.com/HackerNews/API
+    license: Public-API
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.HackerNewsConnector
+
+  ycombinator:
+    category: hiring_signal
+    name: Y Combinator Companies & YC Jobs
+    url: https://www.ycombinator.com/companies
+    license: Public-Directory
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.YCombinatorConnector
+
+  github_hiring:
+    category: hiring_signal
+    name: GitHub Hiring Repositories
+    url: https://api.github.com
+    license: Public-API
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.GitHubHiringConnector
+
+  reddit_hiring:
+    category: hiring_signal
+    name: Reddit Hiring Announcements
+    url: https://www.reddit.com
+    license: Permitted-API
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.RedditHiringConnector
+
+  usajobs:
+    category: hiring_signal
+    name: USAJOBS Federal API
+    url: https://developer.usajobs.gov/
+    license: US-Gov-Open-API
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: USAJOBS_API_KEY
+    paid: false
+    enabled_by_default: false
+    module: src.discovery.sources.hiring_signals.USAJobsConnector
+
+  ncs_india:
+    category: hiring_signal
+    name: National Career Service & Indian Govt Portals
+    url: https://ncs.gov.in/
+    license: Public-Portal
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.IndiaGovPortalConnector
+
+  university_portals:
+    category: hiring_signal
+    name: University Career Portals
+    url: ""
+    license: Public-Web
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.UniversityPortalConnector
+
+  vc_portfolios:
+    category: hiring_signal
+    name: VC & Accelerator Portfolio Job Boards
+    url: ""
+    license: Public-Web
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.VenturePortfolioConnector
+
+  company_blogs:
+    category: hiring_signal
+    name: Company Hiring Blog Feeds
+    url: ""
+    license: Public-RSS-Atom
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.CompanyBlogConnector
+
+  portal_links:
+    category: hiring_signal
+    name: LinkedIn / Indeed / Glassdoor / Google Jobs / Naukri / JobSpy External Links
+    url: ""
+    license: Permitted-Discovery-Only
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    module: src.discovery.sources.hiring_signals.PortalExternalLinksConnector
+    notes: Discovery links only; never treats third-party aggregator pages as verified official forms.
+
+  # ── Group D: Phase 11 Permanently Free Datasets, Open-Source Monitors & Webhooks ──
+  headcount_labs_internships:
+    category: dataset
+    name: HeadcountLabs/internships (HF ODbL)
+    url: https://huggingface.co/datasets/HeadcountLabs/internships
+    license: ODbL-1.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+    notes: Permanently free public ODbL subset (~150k internship & co-op rows).
+
+  open_apply_jobs_hf:
+    category: dataset
+    name: edwarddgao/open-apply-jobs (HF Daily MIT)
+    url: https://huggingface.co/datasets/edwarddgao/open-apply-jobs
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+    notes: Permanently free daily MIT ATS snapshot across Ashby, Greenhouse, Lever, etc.
+
+  lynceus_jobs:
+    category: dataset
+    name: Lynceus/jobs (HF CC-BY-4.0)
+    url: https://huggingface.co/datasets/Lynceus/jobs
+    license: CC-BY-4.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+
+  reaver_job_market_daily:
+    category: dataset
+    name: Reaver1000/job-market-daily (HF MIT)
+    url: https://huggingface.co/datasets/Reaver1000/job-market-daily
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+
+  cleanfeeds_tech_jobs:
+    category: dataset
+    name: cleanfeeds/tech-jobs-daily (HF CC-BY-4.0)
+    url: https://huggingface.co/datasets/cleanfeeds/tech-jobs-daily
+    license: CC-BY-4.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+
+  jobdatalabs_ats_postings:
+    category: dataset
+    name: jobdatalabs/ats-job-postings (HF Index)
+    url: https://huggingface.co/datasets/jobdatalabs/ats-job-postings
+    license: Public-Metadata-Index
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+    notes: 45,143 career boards across 19 ATS platforms (incl. Gem, Softgarden, d.vinci, Trakstar, Homerun).
+
+  changedetection_webhooks:
+    category: open_source_discovery
+    name: changedetection.io Self-Hosted Webhook Receiver
+    url: https://github.com/dgtlmoon/changedetection.io
+    license: Apache-2.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: realtime
+    module: src.web.routes.changedetection_webhook_handler
+    notes: Instant webhook receiver at POST /api/discovery/webhooks/changedetection for custom company pages.
+
+  employer_ats_webhooks:
+    category: open_source_discovery
+    name: Employer-Authorized ATS Webhook Receiver
+    url: ""
+    license: Internal-Protocol
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: realtime
+    module: src.web.routes.ats_webhook_handler
+    notes: Instant receiver at POST /api/discovery/webhooks/ats/{provider} with optional HMAC-SHA256 verification.
+
+  oss_board_monitors:
+    category: open_source_discovery
+    name: OpenHire / gubidonius Reference / job-alerts Catalogs
+    url: https://github.com/gzchenhao/openhire
+    license: MIT-Mixed-Catalog
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+    notes: Combines Workday/Greenhouse/Ashby/Lever board catalogs + pay_transparency/includeCompensation upgrades.
+
+  hirebase:
+    category: external_api
+    name: Hirebase API (Permanently Free Tier)
+    url: https://docs.hirebase.org/
+    license: Commercial-API-Free-Tier
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: HIREBASE_API_KEY
+    paid: false
+    free_monthly_records: 1000
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.HirebaseConnector
+    notes: Permanently free 1,000 jobs/month, no credit card required.
+
+  career_amplifier:
+    category: external_api
+    name: Career Amplifier API (Personal Free Tier)
+    url: https://careeramplifier.com/api/docs
+    license: Personal-Use-Free-Paid-Commercial
+    commercial_allowed: false
+    requires_credentials: true
+    credential_env: CAREER_AMPLIFIER_API_KEY
+    paid: false
+    free_monthly_records: 100000
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.CareerAmplifierConnector
+    notes: Permanently free 5,000 credits (100k jobs/mo) with first_seen_within_minutes; personal use only unless paid ($5+/mo).
+
+  serpapi:
+    category: search_api
+    name: SerpAPI (Google Jobs & ATS Site Discovery)
+    url: https://serpapi.com/google-jobs-api
+    license: Commercial-API-Free-Tier
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: SERPAPI_API_KEY
+    paid: false
+    free_monthly_records: 250
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.SerpAPIConnector
+    notes: Permanently free $0/mo tier (250 searches/month).
+
+  techmap:
+    category: external_api
+    name: Techmap / JobDataFeeds (RapidAPI Basic - Hard Capped)
+    url: https://jobdatafeeds.com/job-api
+    license: Commercial-API-Free-Tier-With-Overage-Risk
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: TECHMAP_RAPIDAPI_KEY
+    paid: true
+    overage_risk: true
+    free_monthly_records: 900
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.TechmapConnector
+    notes: RapidAPI Basic tier charges automatic overages past 100 req / 1,000 jobs/mo; disabled by default and hard-capped at 900 records/mo.
+
+  # ── Group E: Audited & Excluded (Not Permanently Free / Private / 404) ────
+  headcount_labs_hf_dataset:
+    category: dataset
+    name: HeadcountLabs/job-postings (Private HF HTTP 401)
+    url: https://huggingface.co/datasets/HeadcountLabs/job-postings
+    license: ODbL-1.0
+    commercial_allowed: true
+    requires_credentials: true
+    paid: false
+    enabled_by_default: false
+    availability: private_unavailable
+    notes: Hugging Face repo returns HTTP 401 (marked coming soon / private in official README).
+
+  jobspipe_excluded:
+    category: external_api
+    name: JobsPipe (Excluded - 1,000 One-Time Credits Only)
+    url: https://jobspipe.dev/pricing
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  jobpostings_api_excluded:
+    category: external_api
+    name: JobPostings API (Excluded - $0.30 Trial / $49+ Paid)
+    url: https://jobpostingsapi.com/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  cleanjobdata_excluded:
+    category: external_api
+    name: CleanJobData (Excluded - 14-Day Trial / $39+ Paid)
+    url: https://cleanjobdata.com/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  jobo_excluded:
+    category: external_api
+    name: Jobo API (Excluded - $29+/mo Paid Plans Only)
+    url: https://jobo.world/
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  notify_careers_excluded:
+    category: external_api
+    name: Notify Careers Data API (Excluded - $1,250/mo / 7-Day Trial)
+    url: https://notify.careers/data-api
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  propellum_excluded:
+    category: external_api
+    name: Propellum Feeds (Excluded - Enterprise Paid Only)
+    url: https://www.propellum.com/feeds
+    license: Commercial-API
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  thirdwatch_makerio_apify_excluded:
+    category: external_api
+    name: Thirdwatch / Makerio / ATS Hiring Signals (Excluded - Metered Paid Apify)
+    url: https://apify.com/thirdwatch/ats-jobs-api
+    license: Metered-Paid-Apify
+    commercial_allowed: true
+    requires_credentials: true
+    paid: true
+    enabled_by_default: false
+    availability: excluded_not_permanently_free
+
+  job_board_monitor_gh:
+    category: open_source_discovery
+    name: nguyenadamq/job-board-monitor (Unavailable HTTP 404)
+    url: https://github.com/nguyenadamq/job-board-monitor
+    license: Unknown
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: unavailable_404
+
+  # ── Group F: Phase 12 Keyless Fast Feeds, MIT Fast-Lane Seeds & Free Tiers ──
+  yubhub_feeds:
+    category: fast_feed
+    name: YubHub Schema.org JSON Job Feeds
+    url: https://feeds.yubhub.co/facet/category/engineering.json
+    license: CC-BY-4.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+    notes: Keyless hourly JSON feeds with direct x-apply-url ATS links & Data by YubHub attribution.
+
+  jobs_every_hour:
+    category: fast_feed
+    name: Jobs Every Hour JSON API
+    url: https://jobseveryhour.com/api/v1/latest.json
+    license: Attribution-Required
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+    notes: Keyless JSON feed; date-only timestamps & listing URLs kept unpromoted from FORM_VERIFIED.
+
+  arbeitnow_feed:
+    category: fast_feed
+    name: Arbeitnow Public Job Board API
+    url: https://www.arbeitnow.com/api/job-board-api
+    license: Attribution-Required
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+    notes: Keyless European/German jobs feed with attribution.
+
+  pickedjobs_feed:
+    category: fast_feed
+    name: PickedJobs 15-Min Tech JSON Feed
+    url: https://pickedjobs.com/feeds/jobs.json
+    license: Attribution-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: every_15m
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  dev_remotely_feed:
+    category: fast_feed
+    name: Dev Remotely 15-Min Tech JSON Feed
+    url: https://devremotely.com/feed/jobs.json
+    license: Attribution-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: every_15m
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  startup_jobs_rss:
+    category: fast_feed
+    name: Startup Jobs RSS Feed
+    url: https://startup.jobs/feeds/jobs
+    license: Attribution-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  himalayas_feed:
+    category: fast_feed
+    name: Himalayas Remote Jobs JSON API
+    url: https://himalayas.app/jobs/api
+    license: Attribution-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+    notes: Retains Himalayas applicationLink without promoting to direct FORM_VERIFIED.
+
+  jobicy_feed:
+    category: fast_feed
+    name: Jobicy Remote Jobs JSON API
+    url: https://jobicy.com/api/jobs
+    license: NonCommercial-DirectLinks
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  crier_mit:
+    category: open_source_discovery
+    name: Lavanic/crier (MIT Fast-Lane Slugs)
+    url: https://github.com/Lavanic/crier
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter
+
+  job_hunter_mit:
+    category: open_source_discovery
+    name: riya0920/job-hunter (MIT AI/ML Config)
+    url: https://github.com/riya0920/job-hunter
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+
+  internship_scraper_mit:
+    category: open_source_discovery
+    name: lagimik/internship-scraper (MIT)
+    url: https://github.com/lagimik/internship-scraper
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: weekly
+
+  openroles_cc_bysa:
+    category: dataset
+    name: datascry/openroles (MIT + CC-BY-SA-4.0)
+    url: https://github.com/datascry/openroles
+    license: CC-BY-SA-4.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+
+  jobvetta_api:
+    category: external_api
+    name: Jobvetta Free Jobs API
+    url: https://www.jobvetta.com/api
+    license: Commercial-API-Free-Tier
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: JOBVETTA_API_KEY
+    paid: false
+    free_monthly_records: 750
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.JobvettaConnector
+    notes: Permanently free 25 requests/UTC day (~750/mo) with direct apply_url.
+
+  active_vacancies_api:
+    category: external_api
+    name: Active Vacancies Public API
+    url: https://activevacancies.com/developers
+    license: Commercial-API-Free-Tier
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: ACTIVE_VACANCIES_API_KEY
+    paid: false
+    free_monthly_records: 1500
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.ActiveVacanciesConnector
+    notes: Permanently free 50 requests/day career-site API.
+
+  unlicensed_repos_excluded:
+    category: open_source_discovery
+    name: Unlicensed OSS Job Repos (job-forager, Kismat, ats-job-apis, Job-finder-agent)
+    url: https://github.com/nipunsomani/job-forager
+    license: NONE
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: excluded_no_license
+    notes: GitHub API reports no SPDX license; excluded from code reuse.
+
+  api_sh_career_pages:
+    category: external_api
+    name: API.SH Career Pages API
+    url: https://api.sh/career-pages-api
+    license: Commercial-API-Free-Tier
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: APISH_API_KEY
+    paid: false
+    free_monthly_records: 1000
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.ApiShConnector
+    notes: Permanently free 1,000 calls/month fallback for resolving unknown company career domains to ATS boards.
+
+  mersetti_ats_apis:
+    category: open_source_discovery
+    name: Mersetti/ats-job-board-apis (MIT)
+    url: https://github.com/Mersetti/ats-job-board-apis
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: monthly
+    notes: MIT-licensed ATS endpoint & timestamp gotchas reference.
+
+  jobspipe_ats_apis:
+    category: open_source_discovery
+    name: jobspipe/ats-job-apis (MIT)
+    url: https://github.com/jobspipe/ats-job-apis
+    license: MIT
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: monthly
+    notes: MIT-licensed ATS endpoint validation reference (Pinpoint RSS join, Gem, etc.).
+
+  france_travail_excluded:
+    category: government
+    name: France Travail API (Excluded - Public Distribution Suspended)
+    url: https://www.data.gouv.fr/dataservices/api-offres-demploi
+    license: Official-Access-Suspended
+    commercial_allowed: false
+    requires_credentials: true
+    paid: false
+    enabled_by_default: false
+    availability: excluded_suspended
+    notes: Official French data portal suspended public API distribution pending reuse review.
+
+  unverified_ats_candidates:
+    category: open_source_discovery
+    name: Unverified Public ATS Endpoints (Polymer, Recruiterflow, Hirebridge)
+    url: https://praxyjobs.com/sources
+    license: Research-Reference-Only
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: unverified_or_http500
+    notes: Hirebridge returned HTTP 500 on sample cid=5535; Polymer/Recruiterflow public JSON unverified without customer slug.
+
+  # ── Dec 11 Research Pass 2: Official CC0 / Free National Feeds & Startup Discovery ──
+  jobtech_se_stream:
+    category: government_open_data
+    name: Sweden JobTech JobStream API v2 (CC0)
+    url: https://jobstream.api.jobtechdev.se/v2/stream
+    license: CC0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: every_15m
+    module: src.discovery.sources.national_feeds.JobTechSwedenConnector
+    notes: Official Swedish Public Employment Service incremental change stream with UTC timestamp and removed=true closures.
+
+  jobadlinks_se:
+    category: government_open_data
+    name: Sweden JobAd Links API (CC0)
+    url: https://links.api.jobtechdev.se/joblinks
+    license: CC0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: hourly
+    module: src.discovery.sources.national_feeds.JobAdLinksConnector
+    notes: Deduplicated aggregated Swedish job links; retains external link/attribution without promoting to FORM_VERIFIED.
+
+  nav_norway:
+    category: external_api
+    name: Norway NAV Arbeidsplassen Stilling Feed
+    url: https://pam-stilling-feed.ekstern.dev.nav.no/api/v1/feed
+    license: Public-Feed-Bearer-Token
+    commercial_allowed: true
+    requires_credentials: true
+    credential_env: NAV_API_TOKEN
+    paid: false
+    enabled_by_default: false
+    module: src.discovery.sources.external_apis.NavNorwayConnector
+    notes: Official Norwegian public job feed with free consumer Bearer token & ETag/If-Modified-Since caching.
+
+  startups_portfolios:
+    category: startup_directory
+    name: yigitmeteozcan/startups Accelerator Portfolios (MIT)
+    url: https://github.com/yigitmeteozcan/startups
+    license: MIT-Code-Per-Accelerator-Terms
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: daily
+    module: src.discovery.sources.bulk_importer.BulkDatasetImporter.import_startups_portfolios
+    notes: Imports 23,365 startup company domains for direct career/ATS resolution without bulk directory republishing.
+
+  remote_backend_jobs:
+    category: fast_feed
+    name: Remote Backend Jobs RSS
+    url: https://remotebackendjobs.com/feed.xml
+    license: Public-RSS-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: every_15m
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  remote_frontend_jobs:
+    category: fast_feed
+    name: Remote Frontend Jobs RSS
+    url: https://remotefrontendjobs.com/feed.xml
+    license: Public-RSS-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: every_15m
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  remote_java_jobs:
+    category: fast_feed
+    name: Remote Java Jobs RSS
+    url: https://remotejavajobs.com/feed.xml
+    license: Public-RSS-Retain-Links
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: true
+    frequency: every_15m
+    module: src.discovery.sources.fast_feeds.FastFeedsConnector
+
+  jobsuche_de_pending:
+    category: government_open_data
+    name: Germany Bundesagentur Jobsuche (Pending Auth)
+    url: https://jobsuche.api.bund.dev/
+    license: Unverified-Commercial-Auth
+    commercial_allowed: false
+    requires_credentials: true
+    paid: false
+    enabled_by_default: false
+    availability: pending_authorization
+
+  karriere_nrw_pending:
+    category: government_open_data
+    name: Karriere.NRW Open Data (Pending Verification)
+    url: https://ckan.open.nrw.de/dataset/stellenangebote_des_stellenmarkt_nrw_1568013545
+    license: Attribution-Unverified
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: pending_verification
+
+  taiwan_gov_pending:
+    category: government_open_data
+    name: Taiwan Employment Service API (Excluded - Annual Stale Cadence)
+    url: https://data.gov.tw/en/datasets/44062
+    license: Open-Government-Data-1.0
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: excluded_stale_annual
+
+  aitrainer_work_pending:
+    category: fast_feed
+    name: AITrainer.work (Excluded - Intermediary Links)
+    url: https://aitrainer.work/job-feed
+    license: Intermediary-Required
+    commercial_allowed: true
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: pending_review
+
+  eligibljobs_pending:
+    category: fast_feed
+    name: EligiblJobs Feeds (Pending License Verification)
+    url: https://eligibljobs.com/feeds/
+    license: Unverified-Commercial-Terms
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: pending_verification
+
+  eures_restricted:
+    category: government_open_data
+    name: EURES API (Excluded - Internal Portal Restricted)
+    url: https://eures.europa.eu/
+    license: Internal-Restricted
+    commercial_allowed: false
+    requires_credentials: true
+    paid: false
+    enabled_by_default: false
+    availability: excluded_restricted
+
+  canada_jobbank_restricted:
+    category: government_open_data
+    name: Canada Job Bank (Excluded - Syndication Restricted)
+    url: https://www.jobbank.gc.ca/
+    license: Restricted-Syndication
+    commercial_allowed: false
+    requires_credentials: true
+    paid: false
+    enabled_by_default: false
+    availability: excluded_restricted
+
+  ever_jobs_ref:
+    category: open_source_discovery
+    name: Ever Jobs Multi-Source Reference
+    url: https://github.com/ever-co/jobs
+    license: Reference-Only
+    commercial_allowed: false
+    requires_credentials: false
+    paid: false
+    enabled_by_default: false
+    availability: reference_only

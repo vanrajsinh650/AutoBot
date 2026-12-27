@@ -1,5 +1,5 @@
 """
-Resume PDF parser with regex section boundary detection and contextual chunking.
+Resume parser with regex section boundary detection and contextual chunking.
 
 Educational Concept:
 Fixed-size token chunking (e.g., slicing every 500 characters) creates semantic fractures:
@@ -12,18 +12,16 @@ Semantic chunking parses the document's inherent structure. For a resume, this m
    like "What did the candidate accomplish at CloudScale?" with 100% precision.
 """
 
-from pathlib import Path
 import re
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
 
 import pdfplumber
 
 from src.ingestion.models import DocumentChunk, IngestionSource, SectionType
 from src.utils.logger import logger
 
-
 # Compiled regex patterns for standardized resume sections
-SECTION_PATTERNS: List[Tuple[SectionType, re.Pattern]] = [
+SECTION_PATTERNS: list[tuple[SectionType, re.Pattern]] = [
     (
         SectionType.SUMMARY,
         re.compile(
@@ -82,7 +80,7 @@ DATE_RANGE_PATTERN = re.compile(
 )
 
 
-def _match_section_header(line: str) -> Optional[SectionType]:
+def _match_section_header(line: str) -> SectionType | None:
     """Check if a line matches any standard resume section header."""
     clean = line.strip().rstrip(":").strip()
     if not clean or len(clean) > 50:
@@ -96,9 +94,9 @@ def _match_section_header(line: str) -> Optional[SectionType]:
 
 def _chunk_experience_or_projects(
     section_type: SectionType,
-    lines: List[str],
+    lines: list[str],
     page_number: int,
-) -> List[DocumentChunk]:
+) -> list[DocumentChunk]:
     """
     Chunk experience or projects section per role/project block.
     
@@ -107,9 +105,9 @@ def _chunk_experience_or_projects(
     Grouping them together prevents the vector embedding from losing the link between
     specific accomplishments and the company where they occurred.
     """
-    chunks: List[DocumentChunk] = []
-    current_block: List[str] = []
-    current_metadata: Dict[str, str] = {"page_number": str(page_number)}
+    chunks: list[DocumentChunk] = []
+    current_block: list[str] = []
+    current_metadata: dict[str, str] = {"page_number": str(page_number)}
 
     for line in lines:
         stripped = line.strip()
@@ -164,78 +162,67 @@ def _chunk_experience_or_projects(
     return chunks
 
 
-def parse_resume(file_path: str | Path) -> List[DocumentChunk]:
+def parse_resume(file_path: str | Path) -> list[DocumentChunk]:
     """
-    Extract text from a resume PDF, identify section boundaries, and generate semantic chunks.
+    Extract text from a resume, identify section boundaries, and generate semantic chunks.
     
     Args:
-        file_path: Path to the resume PDF file.
+        file_path: Path to the resume file.
         
     Returns:
         List of DocumentChunk instances categorized by SectionType.
         
     Raises:
         FileNotFoundError: If the resume file does not exist.
-        ValueError: If the PDF contains insufficient text (< 50 chars).
+        ValueError: If the PDF contains insufficient text (< 20 chars).
     """
     path = Path(file_path)
     if not path.is_file():
-        raise FileNotFoundError(f"Resume PDF file not found at: {path.resolve()}")
+        raise FileNotFoundError(f"Resume file not found at: {path.resolve()}")
 
-    logger.debug(f"Parsing resume PDF from: {path.resolve()}")
+    logger.debug(f"Parsing resume from: {path.resolve()}")
 
-    pages_text: List[Tuple[int, str]] = []
+    pages_text: list[tuple[int, str]] = []
     total_text = ""
-    pdf_hyperlinks: List[str] = []
+    pdf_hyperlinks: list[str] = []
 
-    try:
-        with pdfplumber.open(str(path)) as pdf:
-            for idx, page in enumerate(pdf.pages):
-                page_text = page.extract_text() or ""
-                pages_text.append((idx + 1, page_text))
-                total_text += page_text + "\n"
-                for hl in (getattr(page, "hyperlinks", None) or []):
-                    uri = str(hl.get("uri") or "").strip()
-                    if uri and uri not in pdf_hyperlinks:
-                        pdf_hyperlinks.append(uri)
-    except Exception as pdf_err:
+    if path.suffix.lower() != ".pdf":
+        from src.ingestion.document_text import document_text
+        total_text = document_text(path)
+        pages_text.append((1, total_text))
+    else:
         try:
-            raw_content = Path(path).read_text(encoding="utf-8", errors="ignore")
-            # Strip PDF header artifact if present
-            cleaned_content = re.sub(r"^%PDF-\d+\.\d+\s*", "", raw_content).strip()
-            if not cleaned_content:
-                cleaned_content = raw_content.strip()
-            # Normalize inline headers like "Education: ... Experience: ..."
-            cleaned_content = re.sub(
-                r"([.;\n])\s*(Education|Experience|Skills|Summary|Projects|Technical Skills):",
-                r"\1\n\2:\n",
-                cleaned_content,
-                flags=re.IGNORECASE,
-            )
-            if len(cleaned_content) >= 20:
-                pages_text.append((1, cleaned_content))
-                total_text = cleaned_content
-            else:
-                raise pdf_err
-        except Exception:
-            raise pdf_err
+            with pdfplumber.open(str(path)) as pdf:
+                for idx, page in enumerate(pdf.pages):
+                    page_text = page.extract_text() or ""
+                    if idx >= 50 or len(total_text) + len(page_text) > 500_000:
+                        raise ValueError("Resume too large")
+                    pages_text.append((idx + 1, page_text))
+                    total_text += page_text + "\n"
+                    for hl in (getattr(page, "hyperlinks", None) or []):
+                        uri = str(hl.get("uri") or "").strip()
+                        if uri and uri not in pdf_hyperlinks:
+                            pdf_hyperlinks.append(uri)
+        except Exception as pdf_err:
+            # Never treat raw PDF bytes or document metadata as candidate evidence.
+            raise ValueError("Unreadable PDF") from pdf_err
 
     total_chars = len(total_text.strip())
     if total_chars < 20:
         raise ValueError(
-            f"Resume PDF contains insufficient text ({total_chars} characters). "
+            f"Resume contains insufficient text ({total_chars} characters). "
             f"The file may be corrupted, password-protected, or a scanned image lacking OCR."
         )
 
     # Process extracted text across pages
-    chunks: List[DocumentChunk] = []
-    current_section: Optional[SectionType] = None
-    section_lines: List[str] = []
+    chunks: list[DocumentChunk] = []
+    current_section: SectionType | None = None
+    section_lines: list[str] = []
     current_page = 1
     found_any_section = False
 
     # Also extract candidate header / contact before the first section
-    pre_header_lines: List[str] = []
+    pre_header_lines: list[str] = []
 
     for page_num, text in pages_text:
         lines = text.split("\n")
@@ -257,7 +244,7 @@ def parse_resume(file_path: str | Path) -> List[DocumentChunk]:
                         )
                     else:
                         content = "\n".join(section_lines).strip()
-                        if len(content) >= 20:
+                        if content:
                             chunks.append(
                                 DocumentChunk(
                                     content=content,
@@ -298,7 +285,7 @@ def parse_resume(file_path: str | Path) -> List[DocumentChunk]:
             )
         else:
             content = "\n".join(section_lines).strip()
-            if len(content) >= 20:
+            if content:
                 chunks.append(
                     DocumentChunk(
                         content=content,
@@ -309,7 +296,7 @@ def parse_resume(file_path: str | Path) -> List[DocumentChunk]:
                 )
 
     # Fallback: if no recognizable headers were matched, chunk by paragraph
-    if not found_any_section:
+    if not found_any_section or not chunks:
         logger.warning(
             "No standard resume section headers found; falling back to paragraph-based chunking."
         )
@@ -331,7 +318,7 @@ def parse_resume(file_path: str | Path) -> List[DocumentChunk]:
                     )
                 )
 
-    logger.info(f"Parsed {len(chunks)} semantic chunks from resume PDF: {path.name}")
+    logger.info(f"Parsed {len(chunks)} semantic chunks from resume: {path.name}")
     if pdf_hyperlinks:
         joined_links = "||".join(pdf_hyperlinks)
         for ch in chunks:

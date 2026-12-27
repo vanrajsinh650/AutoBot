@@ -1,0 +1,831 @@
+{
+  "db_path": "logs/autobot.db",
+  "manifest_entries": 36,
+  "elapsed_seconds": 609.91,
+  "peak_rss_mb": 555.32,
+  "api_cost_usd": 0.0,
+  "dataset_imports": [
+    {
+      "source": "storesignal",
+      "raw_boards": 500,
+      "source_id": "storesignal",
+      "status": "ok",
+      "boards_processed": 500,
+      "boards_created": 500,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "latmay",
+      "raw_boards": 500,
+      "source_id": "latmay",
+      "status": "ok",
+      "boards_processed": 500,
+      "boards_created": 498,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "lastround_ats",
+      "raw_boards": 500,
+      "source_id": "lastround_ats",
+      "status": "ok",
+      "boards_processed": 500,
+      "boards_created": 500,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "job_boards_gh",
+      "raw_boards": 60,
+      "source_id": "job_boards_gh",
+      "status": "ok",
+      "boards_processed": 60,
+      "boards_created": 41,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "openapply",
+      "raw_boards": 500,
+      "boards_created": 474,
+      "status": "ok"
+    },
+    {
+      "source": "open_jobs_data",
+      "raw_boards": 368,
+      "raw_jobs": 0,
+      "boards_created": 261,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "status": "ok"
+    },
+    {
+      "source": "ats_scrapers",
+      "raw_boards": 1150,
+      "boards_created": 998,
+      "status": "ok"
+    },
+    {
+      "source": "open_ats_feed",
+      "raw_boards": 500,
+      "source_id": "open_ats_feed",
+      "status": "ok",
+      "boards_processed": 500,
+      "boards_created": 77,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "hacker_news",
+      "thread_id": 50716606,
+      "raw_boards": 0,
+      "raw_signals": 0,
+      "source_id": "hacker_news",
+      "status": "ok",
+      "boards_processed": 0,
+      "boards_created": 0,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "careerscout",
+      "raw_boards": 3,
+      "source_id": "careerscout",
+      "status": "ok",
+      "boards_processed": 3,
+      "boards_created": 2,
+      "jobs_created": 0,
+      "jobs_deduplicated": 0,
+      "forms_verified": 0
+    },
+    {
+      "source": "common_crawl",
+      "status": "error",
+      "error": ""
+    }
+  ],
+  "ats_live_results": {
+    "greenhouse": {
+      "boards_tried": 5,
+      "boards_with_jobs": 5,
+      "jobs_fetched": 538,
+      "samples": [
+        {
+          "board": "indeedbtrbt",
+          "title": "ABA Clinical Director - Jonesboro",
+          "apply_url": "https://job-boards.greenhouse.io/indeedbtrbt/jobs/4655475006"
+        },
+        {
+          "board": "circleci",
+          "title": "Commercial Client Account Executive",
+          "apply_url": "http://www.circleci.com/careers/jobs/8950928002/?gh_jid=8950928002"
+        }
+      ],
+      "notes": []
+    },
+    "lever": {
+      "boards_tried": 5,
+      "boards_with_jobs": 2,
+      "jobs_fetched": 5,
+      "samples": [
+        {
+          "board": "acord",
+          "title": "Content Associate",
+          "apply_url": "https://jobs.lever.co/acord/0bbd2feb-f080-4d10-a7ac-b5d4ade0b609"
+        },
+        {
+          "board": "advocate",
+          "title": "SSDI  Hearings Representative (EDPNA or Attorney)",
+          "apply_url": "https://jobs.lever.co/advocate/61c8987c-8ff0-4adf-9007-d0f3c2f43402"
+        }
+      ],
+      "notes": [
+        "voleon:0_jobs",
+        "fitifyworkouts:0_jobs",
+        "3pillarglobal:0_jobs"
+      ]
+    },
+    "ashby": {
+      "boards_tried": 5,
+      "boards_with_jobs": 1,
+      "jobs_fetched": 9,
+      "samples": [
+        {
+          "board": "astrocade",
+          "title": "Member of Technical Staff (Frontend)",
+          "apply_url": "https://jobs.ashbyhq.com/astrocade/39f54ee3-1ee7-485f-9775-372d2cbf817b"
+        }
+      ],
+      "notes": [
+        "kallikor:0_jobs",
+        "carbonhealth:0_jobs",
+        "a16z:0_jobs"
+      ]
+    },
+    "smartrecruiters": {
+      "boards_tried": 5,
+      "boards_with_jobs": 3,
+      "jobs_fetched": 40,
+      "samples": [
+        {
+          "board": "adkerrecruit",
+          "title": "ICT and Digital Technology Teacher",
+          "apply_url": "https://jobs.smartrecruiters.com/adkerrecruit/744000164266139"
+        },
+        {
+          "board": "act-on",
+          "title": "Manager Int\u00e9gration SAP SuccessFactors F/H",
+          "apply_url": "https://jobs.smartrecruiters.com/act-on/744000165982839"
+        }
+      ],
+      "notes": [
+        "aircharterservice1:0_jobs",
+        "744000118915762-electro-mecanicien:0_jobs"
+      ]
+    },
+    "pinpoint": {
+      "boards_tried": 5,
+      "boards_with_jobs": 5,
+      "jobs_fetched": 17,
+      "samples": [
+        {
+          "board": "adaptix",
+          "title": "System Test Engineer",
+          "apply_url": "https://adaptix.pinpointhq.com/en/postings/1c9ce143-c28e-4cf5-a856-abe8040462d0"
+        },
+        {
+          "board": "acilearning",
+          "title": "Head of DEI - UK",
+          "apply_url": "https://acilearning.pinpointhq.com/en/postings/700e165a-e5a0-4553-8e24-6b1c277d2b04"
+        }
+      ],
+      "notes": []
+    },
+    "personio": {
+      "boards_tried": 5,
+      "boards_with_jobs": 2,
+      "jobs_fetched": 10,
+      "samples": [
+        {
+          "board": "55birchstreet",
+          "title": "Initiative Application",
+          "apply_url": "https://55birchstreet.jobs.personio.de/job/1639658"
+        },
+        {
+          "board": "1nce",
+          "title": "Account Manager - Nordics (all)",
+          "apply_url": "https://1nce.jobs.personio.de/job/2509340"
+        }
+      ],
+      "notes": [
+        "afautomationfoerdertechnik:0_jobs",
+        "7orca:0_jobs",
+        "360x:0_jobs"
+      ]
+    },
+    "teamtailor": {
+      "boards_tried": 5,
+      "boards_with_jobs": 4,
+      "jobs_fetched": 83,
+      "samples": [
+        {
+          "board": "2lcollection",
+          "title": "Directeur(trice) de la restauration (H/F)",
+          "apply_url": "https://2lcollection.teamtailor.com/jobs/7111967-directeur-trice-de-la-restauration-h-f"
+        },
+        {
+          "board": "42t",
+          "title": "Director of Industrial Sensors and Instrumentation",
+          "apply_url": "https://42t.teamtailor.com/jobs/7027594-director-of-industrial-sensors-and-instrumentation"
+        }
+      ],
+      "notes": [
+        "4oc:0_jobs"
+      ]
+    },
+    "bamboohr": {
+      "boards_tried": 5,
+      "boards_with_jobs": 3,
+      "jobs_fetched": 17,
+      "samples": [
+        {
+          "board": "3cat",
+          "title": "BARISTA POSITIONS - All Location",
+          "apply_url": "https://3cat.bamboohr.com/careers/25"
+        },
+        {
+          "board": "17capital",
+          "title": "Associate, Investment Operations",
+          "apply_url": "https://17capital.bamboohr.com/careers/54"
+        }
+      ],
+      "notes": [
+        "1stmile:0_jobs",
+        "3riverscoop:0_jobs"
+      ]
+    },
+    "workday": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "acxiomllc/acxiompol:0_jobs",
+        "aaamidatlantic/external_career_ase:0_jobs",
+        "a1group/a1_jobs_cr:0_jobs"
+      ]
+    },
+    "workable": {
+      "boards_tried": 5,
+      "boards_with_jobs": 2,
+      "jobs_fetched": 14,
+      "samples": [
+        {
+          "board": "7thsense",
+          "title": "PIM Consultant (w/m/x) - Schwerpunkt Akeneo",
+          "apply_url": "https://apply.workable.com/7thsense/j/38EA21C450/apply/"
+        },
+        {
+          "board": "315",
+          "title": "Maintenance & General Operations Assistant",
+          "apply_url": "https://apply.workable.com/315/j/73E5B96C5A/apply/"
+        }
+      ],
+      "notes": [
+        "9fin:0_jobs",
+        "360learning:0_jobs",
+        "3eco:0_jobs"
+      ]
+    },
+    "recruitee": {
+      "boards_tried": 5,
+      "boards_with_jobs": 5,
+      "jobs_fetched": 51,
+      "samples": [
+        {
+          "board": "aimms",
+          "title": "Senior Product Designer (UX/UI)",
+          "apply_url": "https://careers.aimms.com/o/senior-product-designer-uxui/c/new"
+        },
+        {
+          "board": "abbsolutionsslovakia",
+          "title": "Java Backend Developer (part-time)",
+          "apply_url": "https://abbsolutionsslovakia.com/o/java-backend-developer-part-time/c/new"
+        }
+      ],
+      "notes": []
+    },
+    "rippling": {
+      "boards_tried": 5,
+      "boards_with_jobs": 2,
+      "jobs_fetched": 19,
+      "samples": [
+        {
+          "board": "acres",
+          "title": "Data Intern",
+          "apply_url": "https://ats.rippling.com/acres/jobs/4c4d71f6-c2d3-4184-a8e8-517b254af892"
+        },
+        {
+          "board": "agora",
+          "title": "Field Product & Developer Evangelist- HQ, Santa Clara",
+          "apply_url": "https://ats.rippling.com/agora/jobs/fc74fd9c-54fb-46ff-b9c7-822097ce093a"
+        }
+      ],
+      "notes": [
+        "accelint-holdings-llc:0_jobs",
+        "allied-sports:0_jobs",
+        "allied-global-marketing:0_jobs"
+      ]
+    },
+    "breezy": {
+      "boards_tried": 5,
+      "boards_with_jobs": 4,
+      "jobs_fetched": 275,
+      "samples": [
+        {
+          "board": "a2h",
+          "title": "Civil Designer",
+          "apply_url": "https://a2h.breezy.hr/p/8bec5c6351a7-civil-designer"
+        },
+        {
+          "board": "1440-foods-manufacturing",
+          "title": "HR & Facilities Coordinator",
+          "apply_url": "https://1440-foods-manufacturing.breezy.hr/p/803f8f880b6b-hr-facilities-coordinator"
+        }
+      ],
+      "notes": [
+        "absolute-security:0_jobs"
+      ]
+    },
+    "icims": {
+      "boards_tried": 5,
+      "boards_with_jobs": 4,
+      "jobs_fetched": 67,
+      "samples": [
+        {
+          "board": "stevesplumbinghawaii",
+          "title": "Job Posting Title Electrical Service Manager",
+          "apply_url": "https://careers-stevesplumbinghawaii.icims.com/jobs/23893/electrical-service-manager/job"
+        },
+        {
+          "board": "servicesite-ampact",
+          "title": "External Title Recovery Project Coordinator - Nov End - Olmsted County Public Health Services",
+          "apply_url": "https://servicesite-ampact.icims.com/jobs/63958/recovery-project-coordinator---nov-end---olmsted-county-public-health-services/job"
+        }
+      ],
+      "notes": [
+        "levelupllc:0_jobs"
+      ]
+    },
+    "oracle_recruiting": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "iaaxey:0_jobs",
+        "ebcs:0_jobs",
+        "alleghenycollege-ibwwjb:0_jobs"
+      ]
+    },
+    "sap_successfactors": {
+      "boards_tried": 0,
+      "jobs_fetched": 0,
+      "status": "no_discovered_boards"
+    },
+    "taleo": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "phg:0_jobs",
+        "lde:0_jobs",
+        "phe:0_jobs"
+      ]
+    },
+    "jobvite": {
+      "boards_tried": 5,
+      "boards_with_jobs": 3,
+      "jobs_fetched": 17,
+      "samples": [
+        {
+          "board": "amda",
+          "title": "Adjunct Faculty \u2013 Oral Communication",
+          "apply_url": "https://jobs.jobvite.com/amda/job/o9b8AfwM"
+        },
+        {
+          "board": "alivecor",
+          "title": "Growth Engineer",
+          "apply_url": "https://jobs.jobvite.com/alivecor/job/oI0WAfwY"
+        }
+      ],
+      "notes": [
+        "sitecore:0_jobs",
+        "abt:0_jobs"
+      ]
+    },
+    "jazzhr": {
+      "boards_tried": 5,
+      "boards_with_jobs": 4,
+      "jobs_fetched": 152,
+      "samples": [
+        {
+          "board": "10xhealthsystem",
+          "title": "Chief Financial Officer",
+          "apply_url": "https://10xhealthsystem.applytojob.com/apply/vRhRfUfG9S/Chief-Financial-Officer"
+        },
+        {
+          "board": "abrwholesalers",
+          "title": "Inside Sales - Buffalo",
+          "apply_url": "https://abrwholesalers.applytojob.com/apply/FZ8rsxG5SY/Inside-Sales-Buffalo"
+        }
+      ],
+      "notes": [
+        "829llc:0_jobs"
+      ]
+    },
+    "ukg": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "ads1000:0_jobs",
+        "nds1000ndsw:0_jobs",
+        "ace1006acepr:0_jobs"
+      ]
+    },
+    "dayforce": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "advansix/candidateportal:0_jobs",
+        "arcnewyork/candidateportal:0_jobs",
+        "sny/candidateportal:0_jobs"
+      ]
+    },
+    "adp_recruiting": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "23823624-2cc8-4ecc-bc90-f9d741170c32/19000101_000001:0_jobs",
+        "62611aa9-c0b6-4d37-820e-f7cb949b51bd/19000101_000001:0_jobs",
+        "c4318174-2d19-4a36-9a52-e594514df4a2/19000101_000001:0_jobs"
+      ]
+    },
+    "zoho_recruit": {
+      "boards_tried": 5,
+      "boards_with_jobs": 0,
+      "jobs_fetched": 0,
+      "samples": [],
+      "notes": [
+        "24hours-group:0_jobs",
+        "academyprofit:0_jobs",
+        "4nrecrutamentoeselecao:0_jobs"
+      ]
+    },
+    "recruit_crm": {
+      "boards_tried": 0,
+      "jobs_fetched": 0,
+      "status": "no_discovered_boards"
+    },
+    "custom_website": {
+      "boards_tried": 5,
+      "boards_with_jobs": 1,
+      "jobs_fetched": 1,
+      "samples": [
+        {
+          "board": "careers.lkqeurope.com",
+          "title": "Central & Eastern Europe",
+          "apply_url": "https://lkqeurope.com/careers/job-openings"
+        }
+      ],
+      "notes": [
+        "python.org:0_jobs",
+        "carriere.letudiant.fr:0_jobs",
+        "careers.lacasadelascarcasas.com:0_jobs"
+      ]
+    }
+  },
+  "live_form_checks": [
+    {
+      "provider": "greenhouse",
+      "company": "indeedbtrbt",
+      "title": "ABA Clinical Director - Jonesboro",
+      "form_url": "https://job-boards.greenhouse.io/indeedbtrbt/jobs/4655475006",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "greenhouse",
+      "company": "circleci",
+      "title": "Commercial Client Account Executive",
+      "form_url": "https://circleci.com/careers/jobs/8950928002/?gh_jid=8950928002",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "greenhouse",
+      "company": "betterment",
+      "title": "Business Development Representative",
+      "form_url": "https://boards.greenhouse.io/embed/job_board/js?for=betterment",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "greenhouse",
+      "company": "public",
+      "title": "Accounting Manager",
+      "form_url": "https://job-boards.greenhouse.io/public/jobs/7720156003",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "greenhouse",
+      "company": "doordashusa",
+      "title": "Account Executive",
+      "form_url": "https://job-boards.greenhouse.io/doordashusa/jobs/7467955",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "lever",
+      "company": "acord",
+      "title": "Content Associate",
+      "form_url": "https://jobs.lever.co/acord/0bbd2feb-f080-4d10-a7ac-b5d4ade0b609/apply",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "lever",
+      "company": "advocate",
+      "title": "SSDI  Hearings Representative (EDPNA or Attorney)",
+      "form_url": "https://jobs.lever.co/advocate/61c8987c-8ff0-4adf-9007-d0f3c2f43402/apply",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "ashby",
+      "company": "astrocade",
+      "title": "Member of Technical Staff (Frontend)",
+      "form_url": "https://jobs.ashbyhq.com/astrocade/39f54ee3-1ee7-485f-9775-372d2cbf817b",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "smartrecruiters",
+      "company": "Adker Recruit",
+      "title": "ICT and Digital Technology Teacher",
+      "form_url": "https://jobs.smartrecruiters.com/adkerrecruit/744000164266139",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "smartrecruiters",
+      "company": "ACT-ON",
+      "title": "Manager Int\u00e9gration SAP SuccessFactors F/H",
+      "form_url": "https://jobs.smartrecruiters.com/act-on/744000165982839",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "smartrecruiters",
+      "company": "Allye Energy",
+      "title": "Engineering Manager",
+      "form_url": "https://jobs.smartrecruiters.com/allyeenergy/744000166018360",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "pinpoint",
+      "company": "adaptix",
+      "title": "System Test Engineer",
+      "form_url": "https://adaptix.pinpointhq.com/en/postings/1c9ce143-c28e-4cf5-a856-abe8040462d0/applications/new",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "pinpoint",
+      "company": "acilearning",
+      "title": "Head of DEI - UK",
+      "form_url": "https://acilearning.pinpointhq.com/en/postings/700e165a-e5a0-4553-8e24-6b1c277d2b04/applications/new",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "pinpoint",
+      "company": "achievers",
+      "title": "Head of DEI - Belfast",
+      "form_url": "https://achievers.pinpointhq.com/en/postings/978efd7b-569d-4f95-a04a-f6753019304c/applications/new",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "pinpoint",
+      "company": "abt",
+      "title": "Head of DEI - Belfast",
+      "form_url": "https://abt.pinpointhq.com/en/postings/88051ea8-b155-43d3-a827-6e41d0aa0634/applications/new",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "pinpoint",
+      "company": "agamasolutions",
+      "title": "Head of DEI - UK",
+      "form_url": "https://agamasolutions.pinpointhq.com/en/postings/09304ffb-6e78-4dd2-b454-a1777a8f0b3a/applications/new",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "personio",
+      "company": "55birchstreet",
+      "title": "Initiative Application",
+      "form_url": "https://55birchstreet.jobs.personio.de/job/1639658/apply",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "personio",
+      "company": "1nce",
+      "title": "Account Manager - Nordics (all)",
+      "form_url": "https://1nce.jobs.personio.de/job/2509340/apply",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "teamtailor",
+      "company": "2lcollection",
+      "title": "Directeur(trice) de la restauration (H/F)",
+      "form_url": "https://2lcollection.teamtailor.com/jobs/7111967-directeur-trice-de-la-restauration-h-f",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "teamtailor",
+      "company": "42t",
+      "title": "Director of Industrial Sensors and Instrumentation",
+      "form_url": "https://42t.teamtailor.com/jobs/7027594-director-of-industrial-sensors-and-instrumentation",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "teamtailor",
+      "company": "2care",
+      "title": "Koordinator/Sykepleier til Gabels Park",
+      "form_url": "https://2care.teamtailor.com/jobs/8775316-koordinator-sykepleier-til-gabels-park",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "teamtailor",
+      "company": "4cassociates",
+      "title": "Operations Administrator",
+      "form_url": "https://4cassociates.teamtailor.com/jobs/8623542-operations-administrator",
+      "status": "FORM_EMBEDDED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "bamboohr",
+      "company": "3cat",
+      "title": "BARISTA POSITIONS - All Location",
+      "form_url": "https://3cat.bamboohr.com/careers/25",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "bamboohr",
+      "company": "17capital",
+      "title": "Associate, Investment Operations",
+      "form_url": "https://17capital.bamboohr.com/careers/54",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    },
+    {
+      "provider": "bamboohr",
+      "company": "2innovateit",
+      "title": "Programa referidos",
+      "form_url": "https://2innovateit.bamboohr.com/careers/35",
+      "status": "FORM_VERIFIED",
+      "http_status": 200,
+      "reason": "validated"
+    }
+  ],
+  "canonical_stats": {
+    "verified_jobs": 422,
+    "embedded_forms": 0,
+    "auth_required_jobs": 0,
+    "unresolved_destinations": 67,
+    "closed_expired_jobs": 0,
+    "unique_companies": 3437,
+    "unique_boards": 3354,
+    "verified_forms": 422,
+    "total_observations": 620,
+    "duplicates_prevented": 131,
+    "source_contributions": [
+      {
+        "source_id": "cross_source_verify",
+        "observations": 134
+      },
+      {
+        "source_id": "ats_adapter:greenhouse",
+        "observations": 90
+      },
+      {
+        "source_id": "ats_adapter:breezy",
+        "observations": 76
+      },
+      {
+        "source_id": "ats_adapter:teamtailor",
+        "observations": 59
+      },
+      {
+        "source_id": "ats_adapter:icims",
+        "observations": 49
+      },
+      {
+        "source_id": "ats_adapter:recruitee",
+        "observations": 48
+      },
+      {
+        "source_id": "ats_adapter:smartrecruiters",
+        "observations": 33
+      },
+      {
+        "source_id": "ats_adapter:jazzhr",
+        "observations": 22
+      },
+      {
+        "source_id": "ats_adapter:rippling",
+        "observations": 19
+      },
+      {
+        "source_id": "ats_adapter:bamboohr",
+        "observations": 17
+      },
+      {
+        "source_id": "ats_adapter:jobvite",
+        "observations": 17
+      },
+      {
+        "source_id": "ats_adapter:pinpoint",
+        "observations": 17
+      },
+      {
+        "source_id": "ats_adapter:workable",
+        "observations": 14
+      },
+      {
+        "source_id": "ats_adapter:personio",
+        "observations": 10
+      },
+      {
+        "source_id": "ats_adapter:ashby",
+        "observations": 9
+      },
+      {
+        "source_id": "ats_adapter:lever",
+        "observations": 5
+      },
+      {
+        "source_id": "ats_adapter:custom_website",
+        "observations": 1
+      }
+    ]
+  }
+}

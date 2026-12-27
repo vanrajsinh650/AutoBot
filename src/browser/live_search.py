@@ -270,6 +270,7 @@ async def run_direct_chrome_search(
             user_data_dir=worker_data_dir,
             headless=headless,
             user_id=user_id,
+            fresh_profile=True,
         )
         active_managers.append(mgr)
 
@@ -401,6 +402,7 @@ async def run_direct_google_keyword_search(
         env=env,
         headless=headless,
         user_id=user_id,
+        fresh_profile=True,
     )
 
     results: List[Dict[str, str]] = []
@@ -529,6 +531,7 @@ async def run_google_to_linkedin_job_search(
         env=env,
         headless=headless,
         user_id=user_id,
+        fresh_profile=True,
     )
 
     discovered_roles: List[Dict[str, str]] = []

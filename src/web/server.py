@@ -8,62 +8,8 @@ from typing import Any
 
 from aiohttp import web
 
-from src.web.routes import (
-    add_source_handler,
-    approve_application_pack_handler,
-    auth_login_handler,
-    auth_logout_handler,
-    auth_me_handler,
-    auth_register_handler,
-    configure_browser_handler,
-    confirm_linkedin_submission_handler,
-    delete_account_handler,
-    delete_learned_qa_handler,
-    delete_portals_handler,
-    discover_jobs_handler,
-    download_application_pack_handler,
-    evaluate_job_handler,
-    get_apply_portals_handler,
-    get_audit_logs_handler,
-    get_browser_health_handler,
-    get_candidate_profile_handler,
-    get_candidate_search_history_handler,
-    get_candidate_suggested_keywords_handler,
-    get_config_handler,
-    get_discovered_jobs_handler,
-    get_jobs,
-    get_learned_qa_handler,
-    get_portal_pending_questions_handler,
-    get_preferences_handler,
-    get_profile_handler,
-    get_proof_handler,
-    save_learned_qa_handler,
-    get_resume_versions_handler,
-    get_sources_handler,
-    get_sources_health_handler,
-    get_sync_runs_handler,
-    get_keyword_expansion_handler,
-    get_matching_benchmark_handler,
-    get_personalized_jobs_handler,
-    get_stats_handler,
-    get_status,
-    get_tracker_handler,
-    import_job_handler,
-    logout_handler,
-    open_job_form_handler,
-    prepare_application_handler,
-    resolve_apply_url_handler,
-    save_config_handler,
-    search_live_handler,
-    sse_logs_stream,
-    stop_run,
-    update_application_status_handler,
-    update_candidate_profile_handler,
-    update_preferences_handler,
-    upload_resume_handler,
-)
+from src.api import register_all_routes
 from src.utils.logger import console, logger
-
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -73,6 +19,11 @@ PUBLIC_EXACT_PATHS = {
     "/api/browser/health",
     "/api/auth/register",
     "/api/auth/login",
+    "/api/v1/architecture",
+    "/api/v1/system/status",
+    "/api/v1/system/browser/health",
+    "/api/v1/auth/register",
+    "/api/v1/auth/login",
 }
 
 
@@ -87,7 +38,21 @@ SESSION_KEY: Any = web.RequestKey("session", object) if hasattr(web, "RequestKey
 @web.middleware
 async def cache_control_middleware(request: web.Request, handler):
     """Ensure static assets and dashboard HTML are never stuck in stale browser cache."""
-    response = await handler(request)
+    origin = request.headers.get("Origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin != f"{request.scheme}://{request.host}":
+        return web.json_response({"error":"Cross-origin request refused."},status=403)
+    try:
+        response = await handler(request)
+    except web.HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 - final HTTP boundary protects private errors
+        logger.exception("Request failed on %s", request.method)
+        response = web.json_response({"error": "The request could not be completed."}, status=500)
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["X-Frame-Options"]="DENY"
     path = request.path
     if path == "/" or path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
@@ -165,7 +130,7 @@ async def _start_scheduler(app: web.Application) -> None:
     ):
         return
     from src.discovery.scheduler import DiscoveryScheduler
-    scheduler = DiscoveryScheduler()
+    scheduler = DiscoveryScheduler(poll_interval_sec=30.0)
     scheduler.start()
     app[SCHEDULER_KEY] = scheduler
 
@@ -233,7 +198,7 @@ async def staging_enqueue_draft_handler(request: web.Request) -> web.Response:
     user_id = request[USER_ID_KEY]
     try:
         body = await request.json()
-    except Exception:
+    except (ValueError, TypeError):
         return web.json_response({"error": "Invalid JSON body."}, status=400)
 
     job_stable_id = str(body.get("job_stable_id") or "").strip()
@@ -298,84 +263,24 @@ async def staging_get_draft_handler(request: web.Request) -> web.Response:
 
 def create_app() -> web.Application:
     """Build and configure the aiohttp Application instance with centralized auth middleware."""
+    from src.discovery.sources.external_apis.credentials import load_secure_env
+    load_secure_env()
     app = web.Application(middlewares=[cache_control_middleware, auth_middleware])
     app.on_startup.append(_start_scheduler)
     app.on_startup.append(_init_staging_storage)
+    from src.matching.pipeline import background_search
+    app.cleanup_ctx.append(background_search)
     app.on_cleanup.append(_stop_scheduler)
 
-    # ── Legacy & Telemetry API Routes ─────────────────────────────
-    app.router.add_get("/api/status", get_status)
-    app.router.add_get("/api/browser/health", get_browser_health_handler)
-    app.router.add_post("/api/browser/configure", configure_browser_handler)
-    app.router.add_get("/api/stats", get_stats_handler)
-    app.router.add_get("/api/jobs", get_jobs)
-    app.router.add_get("/api/jobs/{id}/open-form", open_job_form_handler)
-    app.router.add_get("/api/jobs/{id}/resolve-apply-url", resolve_apply_url_handler)
-    app.router.add_post("/api/jobs/{id}/resolve-apply-url", resolve_apply_url_handler)
-    app.router.add_get("/api/apply-portals", get_apply_portals_handler)
-    app.router.add_post("/api/apply-portals/delete", delete_portals_handler)
-    app.router.add_delete("/api/apply-portals/delete", delete_portals_handler)
+    # ── Separated v1 APIs (LinkedIn, Free ATS, Paid APIs) + Platform APIs ──
+    register_all_routes(app)
+
+    # ── Review-Only Gates (OpenCore Captcha Hold) ──────────────────
     app.router.add_post("/api/portals/apply", review_only_handler)
     app.router.add_post("/api/portals/apply-direct", review_only_handler)
     app.router.add_post("/api/application/direct-apply", review_only_handler)
-    app.router.add_get("/api/proofs/{filename}", get_proof_handler)
-    app.router.add_get("/api/learned-qa", get_learned_qa_handler)
-    app.router.add_post("/api/learned-qa", save_learned_qa_handler)
-    app.router.add_delete("/api/learned-qa/{id}", delete_learned_qa_handler)
-    app.router.add_get("/api/portals/{id}/pending-questions", get_portal_pending_questions_handler)
-    app.router.add_get("/api/config", get_config_handler)
-    app.router.add_post("/api/config", save_config_handler)
-    app.router.add_get("/api/profile", get_profile_handler)
-    app.router.add_post("/api/upload", upload_resume_handler)
-    app.router.add_post("/api/upload-resume", upload_resume_handler)
     app.router.add_post("/api/run", review_only_handler)
-    app.router.add_post("/api/search/live", search_live_handler)
-    app.router.add_post("/api/stop", stop_run)
-    app.router.add_post("/api/logout", logout_handler)
-    app.router.add_get("/api/events", sse_logs_stream)
-
-    # ── Multi-User Authentication Routes ──────────────────────────
-    app.router.add_post("/api/auth/register", auth_register_handler)
-    app.router.add_post("/api/auth/login", auth_login_handler)
-    app.router.add_post("/api/auth/logout", auth_logout_handler)
-    app.router.add_get("/api/auth/me", auth_me_handler)
-
-    # ── Candidate Profile & Preferences Routes ────────────────────
-    app.router.add_get("/api/candidate/profile", get_candidate_profile_handler)
-    app.router.add_get("/api/candidate/suggested-keywords", get_candidate_suggested_keywords_handler)
-    app.router.add_put("/api/candidate/profile", update_candidate_profile_handler)
-    app.router.add_get("/api/candidate/preferences", get_preferences_handler)
-    app.router.add_put("/api/candidate/preferences", update_preferences_handler)
-    app.router.add_get("/api/candidate/resumes", get_resume_versions_handler)
-    app.router.add_get("/api/candidate/search-history", get_candidate_search_history_handler)
-
-    # ── Job Discovery Routes ──────────────────────────────────────
-    app.router.add_get("/api/discovery/sources", get_sources_handler)
-    app.router.add_get("/api/discovery/sources/health", get_sources_health_handler)
-    app.router.add_get("/api/discovery/sync-runs", get_sync_runs_handler)
-    app.router.add_post("/api/discovery/sources", add_source_handler)
-    app.router.add_post("/api/discovery/run", discover_jobs_handler)
-    app.router.add_post("/api/discovery/import", import_job_handler)
-    app.router.add_get("/api/discovery/jobs", get_discovered_jobs_handler)
-    app.router.add_get("/api/discovery/personalized", get_personalized_jobs_handler)
-
-    # ── Matching & Evaluation Routes ──────────────────────────────
-    app.router.add_post("/api/matching/evaluate", evaluate_job_handler)
-    app.router.add_get("/api/matching/expand-keywords", get_keyword_expansion_handler)
-    app.router.add_get("/api/matching/benchmark", get_matching_benchmark_handler)
-
-    # ── Application Preparation & Workflow Routes ─────────────────
-    app.router.add_post("/api/application/prepare", prepare_application_handler)
-    app.router.add_post("/api/application/approve", approve_application_pack_handler)
     app.router.add_post("/api/application/submit-external", review_only_handler)
-    app.router.add_post("/api/application/confirm-linkedin", confirm_linkedin_submission_handler)
-    app.router.add_get("/api/application/download/{pack_id}", download_application_pack_handler)
-
-    # ── Tracker & Privacy Routes ──────────────────────────────────
-    app.router.add_get("/api/tracker/events", get_tracker_handler)
-    app.router.add_post("/api/tracker/status", update_application_status_handler)
-    app.router.add_get("/api/privacy/audit-logs", get_audit_logs_handler)
-    app.router.add_post("/api/privacy/delete-account", delete_account_handler)
 
     # ── Staging Vertical Slice (opt-in; registered only when enabled) ──
     from src.storage.staging import staging_enabled
@@ -399,7 +304,7 @@ def start_server(host: str = "127.0.0.1", port: int = 8000) -> None:
         f"[bold underline green]http://{host}:{port}[/bold underline green]\n"
     )
     app = create_app()
-    web.run_app(app, host=host, port=port)
+    web.run_app(app, host=host, port=port, access_log=None)  # OAuth callbacks include one-time query parameters.
 
 
 if __name__ == "__main__":

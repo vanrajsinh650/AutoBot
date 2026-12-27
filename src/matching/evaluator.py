@@ -354,6 +354,11 @@ SENIOR_REGEX_PATTERNS = [
 ]
 
 
+_SENIOR_COMBINED_RE = re.compile("|".join(SENIOR_REGEX_PATTERNS))
+_CONFIG_BLACKLIST_CACHE: Optional[List[str]] = None
+_BLACKLIST_WORD_RES: Dict[str, re.Pattern] = {}
+
+
 def is_senior_or_blacklisted_title(
     title: str, blacklist_keywords: Optional[List[str]] = None
 ) -> Tuple[bool, str]:
@@ -367,26 +372,32 @@ def is_senior_or_blacklisted_title(
     title_lower = title.lower()
 
     # 1. Structural regex detection for senior/level indicators
-    for pat in SENIOR_REGEX_PATTERNS:
-        match = re.search(pat, title_lower)
-        if match:
-            return True, match.group(0)
+    match = _SENIOR_COMBINED_RE.search(title_lower)
+    if match:
+        return True, match.group(0)
 
     # 2. Check explicit configured blacklist keywords
     keywords = blacklist_keywords
     if keywords is None:
-        try:
-            from src.utils.config import get_config
-            keywords = get_config().blacklist.title_keywords
-        except Exception:
-            keywords = DEFAULT_BLACKLIST_KEYWORDS
+        global _CONFIG_BLACKLIST_CACHE
+        if _CONFIG_BLACKLIST_CACHE is None:
+            try:
+                from src.utils.config import get_config
+                _CONFIG_BLACKLIST_CACHE = list(get_config().blacklist.title_keywords or DEFAULT_BLACKLIST_KEYWORDS)
+            except Exception:
+                _CONFIG_BLACKLIST_CACHE = list(DEFAULT_BLACKLIST_KEYWORDS)
+        keywords = _CONFIG_BLACKLIST_CACHE
 
     for kw in (keywords or DEFAULT_BLACKLIST_KEYWORDS):
         clean_kw = kw.strip().lower()
         if not clean_kw:
             continue
         if clean_kw.isalnum():
-            if re.search(rf"(?<![a-z0-9]){re.escape(clean_kw)}(?![a-z0-9])", title_lower):
+            pat = _BLACKLIST_WORD_RES.get(clean_kw)
+            if pat is None:
+                pat = re.compile(rf"(?<![a-z0-9]){re.escape(clean_kw)}(?![a-z0-9])")
+                _BLACKLIST_WORD_RES[clean_kw] = pat
+            if pat.search(title_lower):
                 return True, kw
         else:
             if clean_kw in title_lower:
@@ -414,7 +425,14 @@ _COMPILED_FOREIGN_STACKS = {
     stack_name: [re.compile(pat) for pat in pats]
     for stack_name, pats in MAJOR_FOREIGN_TECH_STACKS.items()
 }
+_COMBINED_FOREIGN_STACK_RES = {
+    stack_name: re.compile("|".join(pats))
+    for stack_name, pats in MAJOR_FOREIGN_TECH_STACKS.items()
+}
 _WORD_PAT_CACHE: Dict[str, re.Pattern] = {}
+_ALIGNMENT_SKILL_CACHE: Dict[tuple[str, ...], tuple[list[tuple[str, re.Pattern]], Optional[re.Pattern]]] = {}
+_PRIMARY_SKILL_SET = {"python", "fastapi", "django", "playwright", "ai", "react", "typescript", "javascript", "golang", "rust", "node", "redis", "sql", "postgres", "docker", "selenium"}
+_GENERIC_TITLES = {"software engineer", "backend developer", "full stack developer", "software developer", "developer", "engineer", "systems engineer", "cloud developer"}
 
 
 def _word_pat(token: str) -> re.Pattern:
@@ -460,34 +478,34 @@ def check_resume_technology_alignment(
     if not candidate_skills:
         candidate_skills = ["python", "fastapi", "django", "playwright", "rest", "sql", "redis", "typescript", "javascript", "ai"]
 
-    candidate_skills_lower = [s.lower().strip() for s in candidate_skills]
+    cache_key = tuple(s.lower().strip() for s in candidate_skills if s and str(s).strip())
+    cached_meta = _ALIGNMENT_SKILL_CACHE.get(cache_key)
+    if cached_meta is None:
+        missing_stacks: list[tuple[str, re.Pattern]] = []
+        for stack_name, comb_re in _COMBINED_FOREIGN_STACK_RES.items():
+            if not any(comb_re.search(s) for s in cache_key):
+                missing_stacks.append((stack_name, comb_re))
+        cand_primary = [s for s in cache_key if s in _PRIMARY_SKILL_SET]
+        primary_re = re.compile("|".join(rf"\b{re.escape(p)}\b" for p in cand_primary)) if cand_primary else None
+        cached_meta = (missing_stacks, primary_re)
+        _ALIGNMENT_SKILL_CACHE[cache_key] = cached_meta
+
+    missing_stacks, primary_re = cached_meta
     t_low = (title or "").lower()
     d_low = (description or "").lower()
-    candidate_primary = [s for s in candidate_skills_lower if s in {"python", "fastapi", "django", "playwright", "ai", "react", "typescript", "javascript", "golang", "rust", "node", "redis", "sql", "postgres", "docker", "selenium"}]
-    primary_pats = [_word_pat(p) for p in candidate_primary]
+    has_primary_in_desc = bool(primary_re and primary_re.search(d_low))
 
     # 1. Foreign Tech Stack Rejection
-    for stack_name, patterns in _COMPILED_FOREIGN_STACKS.items():
-        has_skill_in_resume = any(
-            any(pat.search(s) for pat in patterns)
-            for s in candidate_skills_lower
-        )
-        if not has_skill_in_resume:
-            if any(pat.search(t_low) for pat in patterns):
-                return False, f"Incompatible tech stack: Job requires {stack_name}, which is not in candidate resume"
-            if any(pat.search(d_low) for pat in patterns):
-                has_any_primary = any(pp.search(d_low) for pp in primary_pats)
-                if not has_any_primary:
-                    return False, f"Incompatible tech stack: Job description requires {stack_name}, not in candidate resume"
+    for stack_name, stack_re in missing_stacks:
+        if stack_re.search(t_low):
+            return False, f"Incompatible tech stack: Job requires {stack_name}, which is not in candidate resume"
+        if not has_primary_in_desc and stack_re.search(d_low):
+            return False, f"Incompatible tech stack: Job description requires {stack_name}, not in candidate resume"
 
     # 2. Generic Title Positive Match Requirement
-    generic_titles = {"software engineer", "backend developer", "full stack developer", "software developer", "developer", "engineer", "systems engineer", "cloud developer"}
     clean_title = re.sub(r"[^a-z\s]", "", t_low).strip()
-    if clean_title in generic_titles:
-        has_primary = any(
-            pp.search(d_low) or pp.search(t_low)
-            for pp in primary_pats
-        )
+    if clean_title in _GENERIC_TITLES:
+        has_primary = has_primary_in_desc or bool(primary_re and primary_re.search(t_low))
         if not has_primary:
             return False, "Generic role without any candidate resume skills (Python, FastAPI, AI, etc.) in job details"
 

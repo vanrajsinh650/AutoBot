@@ -68,20 +68,26 @@ class ApplicationPreparationService:
         profile = get_candidate_profile(user_id, self.db_path) or {}
 
         candidate_name = profile.get("full_name") or "Candidate"
-        skills = profile.get("technical_skills") or []
+        skills = [str(s).strip() for s in (profile.get("technical_skills") or []) if str(s).strip()]
         experience = profile.get("experience") or []
 
         # Find matching skills between job title/description and candidate skills
-        desc_lower = job.description.lower()
+        desc_lower = (job.description or "").lower()
         matching_skills = [s for s in skills if s.lower() in desc_lower]
         if not matching_skills and skills:
             matching_skills = skills[:4]
 
         # 1. Truthful Tailored Resume Summary
-        tailored_summary = (
-            f"Software Engineer with demonstrated expertise in {', '.join(matching_skills[:5])}. "
-            f"Passionate about applying software engineering principles to {job.company}'s mission for the {job.title} role."
-        )
+        if matching_skills:
+            tailored_summary = (
+                f"Software Engineer with demonstrated expertise in {', '.join(matching_skills[:5])}. "
+                f"Passionate about applying software engineering principles to {job.company}'s mission for the {job.title} role."
+            )
+        else:
+            tailored_summary = (
+                f"Candidate applying for the {job.title} role at {job.company}. "
+                "Add technical skills in Profile to highlight relevant competencies automatically."
+            )
 
         # 2. Truthful Tailored Experiences (highlight real bullet points)
         tailored_experiences = []
@@ -135,10 +141,15 @@ class ApplicationPreparationService:
                 logger.debug(f"LLM cover letter generation fallback: {e}")
 
         if not cover_letter:
+            skills_clause = (
+                f" and practical experience utilizing {', '.join(matching_skills[:4])}"
+                if matching_skills
+                else ""
+            )
             cover_letter = (
                 f"Dear Hiring Team at {job.company},\n\n"
                 f"I am writing to express my enthusiastic interest in the {job.title} position. "
-                f"With a background in software development and practical experience utilizing {', '.join(matching_skills[:4])}, "
+                f"With a background in software development{skills_clause}, "
                 f"I am eager to contribute effectively to your team's engineering goals.\n\n"
                 f"In my previous roles, I have focused on building reliable, maintainable systems and collaborating "
                 f"closely with cross-functional partners. I admire {job.company}'s work and look forward to the "
@@ -180,9 +191,14 @@ class ApplicationPreparationService:
                     job_match_explanation = eval_row["explanation"]
 
         if not job_match_explanation:
+            competencies_text = (
+                f"Verified matching core competencies: {', '.join(matching_skills[:6])}. "
+                if matching_skills
+                else "No profile skills recorded yet; review and tailor before submitting. "
+            )
             job_match_explanation = (
                 f"Application prepared for {candidate_name} applying to '{job.title}' at '{job.company}'. "
-                f"Verified matching core competencies: {', '.join(matching_skills[:6])}. "
+                f"{competencies_text}"
                 "Materials generated truthfully without qualification fabrication."
             )
 
