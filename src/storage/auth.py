@@ -4,48 +4,56 @@ User Authentication, Password Hashing, and Secure Session Management.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
 import hashlib
 import hmac
 import os
 import secrets
 import sqlite3
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+from typing import Any
 
-from src.storage.db import get_db_connection, init_db, get_db_path, log_audit
+from src.storage.db import get_db_connection, get_db_path, init_db, log_audit
 from src.utils.logger import logger
 
-
-PBKDF2_ITERATIONS = 100_000
+PBKDF2_ITERATIONS = 600_000
 
 
 def hash_password(password: str) -> str:
     """Hash password using PBKDF2-HMAC-SHA256 with a unique cryptographic salt."""
     salt = os.urandom(16)
-    pw_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
-    return f"{salt.hex()}${pw_hash.hex()}"
+    pw_hash = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS
+    )
+    return f"{PBKDF2_ITERATIONS}${salt.hex()}${pw_hash.hex()}"
 
 
 def verify_password(password: str, hashed: str) -> bool:
     """Verify password against stored salt$hash using constant-time comparison."""
     try:
         parts = hashed.split("$")
-        if len(parts) != 2:
+        if len(parts) == 3 and parts[0] == str(PBKDF2_ITERATIONS):
+            iterations = PBKDF2_ITERATIONS
+            parts = parts[1:]
+        elif len(parts) == 2:
+            iterations = 100_000  # Legacy credentials are upgraded on login.
+        else:
             return False
         salt = bytes.fromhex(parts[0])
         expected_hash = bytes.fromhex(parts[1])
-        candidate_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+        candidate_hash = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), salt, iterations
+        )
         return hmac.compare_digest(candidate_hash, expected_hash)
-    except Exception as e:
-        logger.warning(f"Password verification error: {e}")
+    except (TypeError, ValueError, AttributeError):
+        logger.warning("Invalid password record")
         return False
 
 
 def create_user(
     email: str,
     password: str,
-    db_path: Optional[str] = None,
-) -> Tuple[bool, Optional[int], str]:
+    db_path: str | None = None,
+) -> tuple[bool, int | None, str]:
     """
     Register a new user account.
     Returns (success, user_id, message).
@@ -105,23 +113,28 @@ def create_user(
         return True, user_id, "User registered successfully."
     except sqlite3.IntegrityError:
         return False, None, "A user with this email already exists."
-    except Exception as e:
-        logger.error(f"Error registering user: {e}")
-        return False, None, str(e)
+    except sqlite3.Error:
+        logger.error("Database error registering user")
+        return False, None, "Registration could not be completed."
 
 
 # Brute-force protection tracking
-_FAILED_LOGIN_ATTEMPTS: Dict[str, List[datetime]] = {}
+_FAILED_LOGIN_ATTEMPTS: dict[str, list[datetime]] = {}
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_SECONDS = 900  # 15 minutes
 
 
-def is_rate_limited(key: str) -> Tuple[bool, int]:
+def is_rate_limited(key: str) -> tuple[bool, int]:
     """Check if key (e.g. email) has exceeded max failed attempts within lockout window."""
     now = datetime.now()
     attempts = _FAILED_LOGIN_ATTEMPTS.get(key, [])
-    recent_attempts = [t for t in attempts if (now - t).total_seconds() < LOCKOUT_SECONDS]
-    _FAILED_LOGIN_ATTEMPTS[key] = recent_attempts
+    recent_attempts = [
+        t for t in attempts if (now - t).total_seconds() < LOCKOUT_SECONDS
+    ]
+    if recent_attempts:
+        _FAILED_LOGIN_ATTEMPTS[key] = recent_attempts
+    else:
+        _FAILED_LOGIN_ATTEMPTS.pop(key, None)
 
     if len(recent_attempts) >= MAX_FAILED_ATTEMPTS:
         oldest = recent_attempts[0]
@@ -134,6 +147,8 @@ def record_failed_attempt(key: str) -> None:
     """Record a failed login attempt timestamp."""
     now = datetime.now()
     if key not in _FAILED_LOGIN_ATTEMPTS:
+        if len(_FAILED_LOGIN_ATTEMPTS) >= 8192:
+            _FAILED_LOGIN_ATTEMPTS.pop(next(iter(_FAILED_LOGIN_ATTEMPTS)))
         _FAILED_LOGIN_ATTEMPTS[key] = []
     _FAILED_LOGIN_ATTEMPTS[key].append(now)
 
@@ -152,8 +167,8 @@ def authenticate_user(
     email: str,
     password: str,
     client_ip: str = "",
-    db_path: Optional[str] = None,
-) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+    db_path: str | None = None,
+) -> tuple[bool, dict[str, Any] | None, str]:
     """
     Authenticate a user by email and password with brute-force rate-limiting.
     Returns (success, user_dict, message).
@@ -165,8 +180,12 @@ def authenticate_user(
     # Check brute-force lockout
     locked, remaining_sec = is_rate_limited(clean_email)
     if locked:
-        logger.warning(f"Brute-force lockout triggered for '{clean_email}': {remaining_sec}s remaining.")
-        return False, None, f"Too many failed login attempts. Account temporarily locked for {remaining_sec} seconds."
+        logger.warning(f"Login temporarily limited for {remaining_sec}s remaining.")
+        return (
+            False,
+            None,
+            f"Too many failed login attempts. Account temporarily locked for {remaining_sec} seconds.",
+        )
 
     db_path = db_path or get_db_path()
     init_db(db_path)
@@ -188,6 +207,11 @@ def authenticate_user(
             record_failed_attempt(clean_email)
             return False, None, "Invalid email or password."
 
+        if row["password_hash"].count("$") == 1:
+            conn.execute(
+                "UPDATE users SET password_hash=? WHERE id=? AND password_hash=?",
+                (hash_password(password), row["id"], row["password_hash"]),
+            )
         # Successful authentication: clear lockout history
         clear_failed_attempts(clean_email)
 
@@ -199,121 +223,75 @@ def authenticate_user(
         return True, user_data, "Authentication successful."
 
 
-# In-memory and durable SQLite session token store
-_ACTIVE_SESSIONS: Dict[str, Dict[str, Any]] = {}
+def _session_key(token: str) -> str:
+    return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_session(user_id: int, email: str, ttl_hours: int = 48, db_path: Optional[str] = None) -> str:
-    """Generate and record a secure session token both in-memory and in SQLite."""
+def create_session(
+    user_id: int, email: str, ttl_hours: int = 48, db_path: str | None = None
+) -> str:
+    """Return a bearer token only after its digest has been committed."""
     token = secrets.token_urlsafe(32)
     now = datetime.now()
     expires_at = now + timedelta(hours=ttl_hours)
-    session_data = {
-        "user_id": user_id,
-        "email": email,
-        "expires_at": expires_at,
-    }
-    _ACTIVE_SESSIONS[token] = session_data
-
-    try:
-        db_path = db_path or get_db_path()
-        init_db(db_path)
-        with get_db_connection(db_path) as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO user_sessions (token, user_id, email, expires_at, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (token, user_id, email, expires_at.isoformat(), now.isoformat()),
-            )
-            conn.commit()
-    except Exception as e:
-        logger.warning(f"Could not persist session token to database: {e}")
-
+    init_db(db_path)
+    with get_db_connection(db_path) as conn:
+        conn.execute(
+            "DELETE FROM user_sessions WHERE expires_at <= ?", (now.isoformat(),)
+        )
+        conn.execute(
+            "INSERT INTO user_sessions (token, user_id, email, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                _session_key(token),
+                user_id,
+                email,
+                expires_at.isoformat(),
+                now.isoformat(),
+            ),
+        )
     return token
 
 
-def validate_session(token: Optional[str], db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Validate a session token against memory cache or SQLite table."""
-    if not token:
+def validate_session(
+    token: str | None, db_path: str | None = None
+) -> dict[str, Any] | None:
+    """Check revocation and account state on every request, including across processes."""
+    if not token or len(token) != 43:
         return None
-
-    now = datetime.now()
-    db_path = db_path or get_db_path()
-    if token in _ACTIVE_SESSIONS:
-        session = _ACTIVE_SESSIONS[token]
-        if now > session["expires_at"]:
-            _ACTIVE_SESSIONS.pop(token, None)
-            revoke_session(token, db_path=db_path)
-            return None
-        return session
-
-    # Check durable database for sessions surviving restarts
     try:
-        init_db(db_path)
         with get_db_connection(db_path) as conn:
             row = conn.execute(
-                "SELECT user_id, email, expires_at FROM user_sessions WHERE token = ?",
-                (token,),
+                """SELECT s.user_id, s.email, s.expires_at FROM user_sessions s
+                   JOIN users u ON u.id=s.user_id WHERE s.token=? AND u.is_active=1""",
+                (_session_key(token),),
             ).fetchone()
-            if not row:
-                return None
-
-            expires_at = datetime.fromisoformat(row["expires_at"])
-            if now > expires_at:
-                conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
-                conn.commit()
-                return None
-
-            session = {
-                "user_id": row["user_id"],
-                "email": row["email"],
-                "expires_at": expires_at,
-            }
-            _ACTIVE_SESSIONS[token] = session
-            return session
-    except Exception as e:
-        logger.debug(f"Error checking persistent session: {e}")
-        return None
+            if (
+                row
+                and (expiry := datetime.fromisoformat(row["expires_at"]))
+                > datetime.now()
+            ):
+                return {
+                    "user_id": row["user_id"],
+                    "email": row["email"],
+                    "expires_at": expiry,
+                }
+    except (sqlite3.Error, ValueError):
+        logger.warning("Session validation failed")
+    return None
 
 
-def revoke_session(token: Optional[str], db_path: Optional[str] = None) -> bool:
-    """Revoke an active session token from memory and database."""
-    revoked = False
-    if token and token in _ACTIVE_SESSIONS:
-        del _ACTIVE_SESSIONS[token]
-        revoked = True
-
-    if token:
-        try:
-            db_path = db_path or get_db_path()
-            init_db(db_path)
-            with get_db_connection(db_path) as conn:
-                cur = conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
-                conn.commit()
-                if cur.rowcount > 0:
-                    revoked = True
-        except Exception as e:
-            logger.debug(f"Error deleting session from db: {e}")
-
-    return revoked
-
-
-def revoke_all_user_sessions(user_id: int, db_path: Optional[str] = None) -> bool:
-    """Revoke all active sessions for a user from in-memory cache and persistent database."""
-    # 1. Clear from in-memory cache
-    tokens_to_remove = [t for t, s in _ACTIVE_SESSIONS.items() if s.get("user_id") == user_id]
-    for t in tokens_to_remove:
-        _ACTIVE_SESSIONS.pop(t, None)
-
-    # 2. Clear from SQLite
-    try:
-        db_path = db_path or get_db_path()
-        init_db(db_path)
-        with get_db_connection(db_path) as conn:
-            conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
-            conn.commit()
-        return True
-    except Exception as e:
-        logger.debug(f"Error deleting user sessions: {e}")
+def revoke_session(token: str | None, db_path: str | None = None) -> bool:
+    if not token:
         return False
+    with get_db_connection(db_path) as conn:
+        return bool(
+            conn.execute(
+                "DELETE FROM user_sessions WHERE token = ?", (_session_key(token),)
+            ).rowcount
+        )
+
+
+def revoke_all_user_sessions(user_id: int, db_path: str | None = None) -> bool:
+    with get_db_connection(db_path) as conn:
+        conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
+    return True

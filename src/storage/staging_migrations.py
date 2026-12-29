@@ -131,12 +131,89 @@ def _m5_draft_results(conn: Any) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_draft_results_user ON draft_results(user_id)")
 
 
+def _m6_production_execution_tables(conn: Any) -> None:
+    pk = _auto_pk(conn)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS staging_dispatch_policy (
+            user_id              INTEGER PRIMARY KEY,
+            zone                 TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+            goal                 INTEGER NOT NULL DEFAULT 150,
+            cap                  INTEGER NOT NULL DEFAULT 0,
+            paused               INTEGER NOT NULL DEFAULT 0,
+            application_mode     TEXT NOT NULL DEFAULT 'manual',
+            auto_scope           TEXT NOT NULL DEFAULT '{{}}',
+            authorized_at        BIGINT,
+            scope_revision       TEXT NOT NULL DEFAULT '',
+            onboarding_completed INTEGER NOT NULL DEFAULT 0,
+            updated_at           TEXT NOT NULL
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS staging_review_memory (
+            id               {pk},
+            user_id          INTEGER NOT NULL,
+            scope            TEXT NOT NULL,
+            answer           TEXT NOT NULL,
+            reuse_mode       TEXT NOT NULL DEFAULT 'remember_auto',
+            label            TEXT NOT NULL DEFAULT '',
+            options          TEXT NOT NULL DEFAULT '[]',
+            employer_context TEXT NOT NULL DEFAULT '',
+            country          TEXT NOT NULL DEFAULT '',
+            currency         TEXT NOT NULL DEFAULT '',
+            units            TEXT NOT NULL DEFAULT '',
+            intent           TEXT NOT NULL DEFAULT '',
+            updated          BIGINT NOT NULL,
+            UNIQUE(user_id, scope)
+        )
+    """)
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS staging_application_queue (
+            id            {pk},
+            user_id       INTEGER NOT NULL,
+            job_key       TEXT NOT NULL,
+            generation    TEXT NOT NULL,
+            version       INTEGER NOT NULL,
+            target        TEXT NOT NULL,
+            state         TEXT NOT NULL,
+            provider      TEXT NOT NULL DEFAULT '',
+            attempt       TEXT NOT NULL DEFAULT '',
+            lease         TEXT NOT NULL DEFAULT '',
+            approval      TEXT NOT NULL DEFAULT '',
+            signature     TEXT NOT NULL DEFAULT '',
+            detail        TEXT NOT NULL DEFAULT '',
+            reason        TEXT NOT NULL DEFAULT '',
+            answers       TEXT NOT NULL DEFAULT '{{}}',
+            form          TEXT NOT NULL DEFAULT '',
+            receipt       TEXT NOT NULL DEFAULT '',
+            sent_at       BIGINT,
+            updated       BIGINT NOT NULL,
+            UNIQUE(user_id, job_key)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pg_queue_user_state ON staging_application_queue(user_id, state)")
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS staging_usage_logs (
+            id            {pk},
+            user_id       INTEGER,
+            category      TEXT NOT NULL,
+            provider      TEXT NOT NULL,
+            model         TEXT NOT NULL DEFAULT '',
+            duration_ms   INTEGER NOT NULL DEFAULT 0,
+            tokens        INTEGER NOT NULL DEFAULT 0,
+            cost_usd      REAL NOT NULL DEFAULT 0.0,
+            success       INTEGER NOT NULL DEFAULT 1,
+            created_at    BIGINT NOT NULL
+        )
+    """)
+
+
 MIGRATIONS: List[Tuple[int, str, Callable[[Any], None]]] = [
     (1, "staging_candidate_facts", _m1_candidate_facts),
     (2, "staging_job_matches", _m2_job_matches),
     (3, "draft_requests", _m3_draft_requests),
     (4, "draft_queue", _m4_draft_queue),
     (5, "draft_results", _m5_draft_results),
+    (6, "production_execution_tables", _m6_production_execution_tables),
 ]
 
 

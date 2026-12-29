@@ -83,8 +83,6 @@ class CanonicalDeduplicator:
             or meta.get("published_on")
             or meta.get("releasedDate")
             or meta.get("datePosted")
-            or meta.get("created_at")
-            or meta.get("createdAt")
             or meta.get("openingDate")
             or meta.get("postingDate")
             or meta.get("PostedDate")
@@ -92,6 +90,9 @@ class CanonicalDeduplicator:
             or meta.get("pubDate")
             or ""
         )
+        # Lever exposes creation time in the legacy DTO. Keep it out of publication buckets.
+        if ats_provider=="lever" and meta.get("createdAt") and parse_iso_timestamp(meta["createdAt"])==parse_iso_timestamp(raw_posted):
+            raw_posted=meta.get("publishedAt","")
         clean_posted_at = parse_iso_timestamp(raw_posted)
         clean_expires_at = parse_iso_timestamp(expires_at or meta.get("expires_at") or meta.get("validThrough") or "")
         intl = extract_international_eligibility(
@@ -147,12 +148,21 @@ class CanonicalDeduplicator:
                 candidate_jid = row[0]
                 # Guard: never merge if both have explicit, different requisition IDs or native ATS IDs
                 existing = conn.execute(
-                    "SELECT ats_job_id, requisition_id FROM canonical_jobs WHERE job_id = ?",
+                    "SELECT ats_job_id, requisition_id, ats_provider, company_id FROM canonical_jobs WHERE job_id = ?",
                     (candidate_jid,),
                 ).fetchone()
                 if existing:
                     ex_ats_id, ex_req_id = existing[0] or "", existing[1] or ""
-                    if ats_job_id and ex_ats_id and ex_ats_id != ats_job_id:
+                    if existing[2] != provider and existing[2] and provider and ns.startswith("req:"):
+                        # A shared company name alone cannot authorize a cross-board merge.
+                        if not (company_domain and existing[3] == company_id and requisition_id == ex_req_id
+                                and conn.execute("""select 1 from companies where id=? and primary_domain!=''
+                                    and lower(primary_domain)=lower(?)""",(company_id,company_domain)).fetchone()
+                                and conn.execute("""select 1 from application_forms where job_id=?
+                                    and employer_verified=1 and job_id_verified=1""",(candidate_jid,)).fetchone()
+                                and application_status=="FORM_VERIFIED"):
+                            continue
+                    elif ats_job_id and ex_ats_id and ex_ats_id != ats_job_id:
                         continue
                     if requisition_id and ex_req_id and ex_req_id != requisition_id:
                         continue
@@ -332,6 +342,13 @@ class CanonicalDeduplicator:
                 """,
                 (job_id, source_id, source_record_id, apply_url or job_url, now, json.dumps(metadata or {})),
             )
+
+        from src.discovery.verification.freshness_intl import publication_origin
+        origin, precision = publication_origin(meta, clean_posted_at)
+        if origin and source_id.startswith("ats_adapter:"):
+            conn.execute("""UPDATE canonical_jobs SET publication_source=?, publication_precision=?
+                WHERE job_id=? AND posted_at=? AND coalesce(publication_source,'')=''""",
+                (origin, precision, job_id, clean_posted_at))
 
         for ns, val in identities:
             conn.execute(

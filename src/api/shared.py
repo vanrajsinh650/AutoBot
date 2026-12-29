@@ -58,6 +58,11 @@ class AgentExecutionManager:
         self.subscribers: dict[web.StreamResponse, int | None] = {}
         self.recent_logs: list[dict[str, Any]] = []
 
+    def status_for(self, user_id: int) -> dict[str, str]:
+        if self.is_running and self.user_id == user_id:
+            return {"state": "running", "node": self.current_node}
+        return {"state": "idle", "node": "idle"}
+
     def broadcast(self, event_type: str, data: dict[str, Any]) -> None:
         """Enqueue an event to all connected SSE clients with PII sanitization."""
         safe_data = sanitize_for_logs(data)
@@ -99,25 +104,15 @@ def get_current_user_id(request: web.Request, allow_fallback: bool = True) -> in
         if fn is not None and fn is not get_current_user_id:
             return fn(request)
 
-    auth_header = request.headers.get("Authorization", "")
-    token = None
-    if auth_header.startswith("Bearer "):
-        token = auth_header.split(" ", 1)[1].strip()
-    if not token:
-        token = request.cookies.get("auth_token") or request.query.get("token")
-
+    # Middleware already validated the session, including local-mode restrictions.
+    from src.web.server import USER_ID_KEY
+    if request.get(USER_ID_KEY) is not None:
+        return request[USER_ID_KEY]
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.startswith("Bearer ") else request.cookies.get("auth_token")
     if token:
         session = validate_session(token)
-        if session:
-            return session["user_id"]
-        return None
-
-    if "user_id" in request and request["user_id"] is not None:
-        return request["user_id"]
-
-    if allow_fallback and os.environ.get("AUTOBOT_STRICT_AUTH") != "1":
-        return 1
-
+        return session["user_id"] if session else None
     return None
 
 

@@ -80,7 +80,7 @@ class SearchNode:
                     pattern = f"%{keyword}%"
                     sql = """
                         SELECT j.* FROM jobs j
-                        WHERE j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
+                        WHERE j.owner_user_id IS NULL AND j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
                         AND (j.title LIKE ? OR j.description LIKE ?)
                         AND NOT EXISTS (
                             SELECT 1 FROM applications a
@@ -94,7 +94,7 @@ class SearchNode:
                     if not rows:
                         rows = conn.execute("""
                             SELECT j.* FROM jobs j
-                            WHERE j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
+                            WHERE j.owner_user_id IS NULL AND j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
                             AND NOT EXISTS (
                                 SELECT 1 FROM applications a
                                 WHERE a.job_id = j.stable_id
@@ -178,7 +178,7 @@ class SearchNode:
                     pattern = f"%{keyword}%"
                     sql = """
                         SELECT j.* FROM jobs j
-                        WHERE j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
+                        WHERE j.owner_user_id IS NULL AND j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
                         AND (j.title LIKE ? OR j.description LIKE ?)
                         AND NOT EXISTS (
                             SELECT 1 FROM applications a
@@ -192,7 +192,7 @@ class SearchNode:
                     if not rows:
                         rows = conn.execute("""
                             SELECT j.* FROM jobs j
-                            WHERE j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
+                            WHERE j.owner_user_id IS NULL AND j.status NOT IN ('expired', 'rejected_seniority', 'purged_senior', 'skipped_seniority')
                             AND NOT EXISTS (
                                 SELECT 1 FROM applications a
                                 WHERE a.job_id = j.stable_id

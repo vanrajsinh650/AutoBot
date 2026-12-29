@@ -54,24 +54,29 @@ def create_job_alert(
                 now,
             ),
         )
-        new_notifs = evaluate_alerts(conn, alert_id=alert_id)
+        new_notifs = evaluate_alerts(conn, alert_id=alert_id, user_id=user_id)
         conn.commit()
     return {"id": alert_id, "name": name or keywords, "notifications_generated": new_notifs}
 
 
-def evaluate_alerts(conn: sqlite3.Connection, *, alert_id: Optional[str] = None) -> int:
+def evaluate_alerts(
+    conn: sqlite3.Connection, *, alert_id: Optional[str] = None, user_id: int | None = None
+) -> int:
     """Evaluate active job alerts against verified OPEN fresh jobs without creating duplicates."""
     now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
     now_iso = now_dt.isoformat(timespec="seconds")
+    query = """
+        SELECT id, keywords, country, ats_provider, visa_sponsorship, international_eligible,
+               workplace_type, max_age_hours FROM job_alerts WHERE active = 1
+    """
+    filters: list[Any] = []
     if alert_id:
-        alerts = conn.execute(
-            "SELECT id, keywords, country, ats_provider, visa_sponsorship, international_eligible, workplace_type, max_age_hours FROM job_alerts WHERE id = ? AND active = 1",
-            (alert_id,),
-        ).fetchall()
-    else:
-        alerts = conn.execute(
-            "SELECT id, keywords, country, ats_provider, visa_sponsorship, international_eligible, workplace_type, max_age_hours FROM job_alerts WHERE active = 1"
-        ).fetchall()
+        query += " AND id = ?"
+        filters.append(alert_id)
+    if user_id is not None:
+        query += " AND user_id = ?"
+        filters.append(user_id)
+    alerts = conn.execute(query, filters).fetchall()
 
     inserted_total = 0
     for aid, kw, country, prov, visa, intl, wt, max_age_h in alerts:
@@ -133,7 +138,9 @@ def evaluate_alerts(conn: sqlite3.Connection, *, alert_id: Optional[str] = None)
     return inserted_total
 
 
-def list_alerts_and_notifications(db_path: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+def list_alerts_and_notifications(
+    db_path: Optional[str] = None, limit: int = 50, *, user_id: int = 1
+) -> Dict[str, Any]:
     dbp = db_path or get_db_path()
     init_db(dbp)
     with get_db_connection(dbp) as conn:
@@ -145,7 +152,8 @@ def list_alerts_and_notifications(db_path: Optional[str] = None, limit: int = 50
                 "last_checked_at": r[10], "created_at": r[11],
             }
             for r in conn.execute(
-                "SELECT id, name, keywords, country, ats_provider, visa_sponsorship, international_eligible, workplace_type, max_age_hours, active, last_checked_at, created_at FROM job_alerts ORDER BY created_at DESC LIMIT 50"
+                "SELECT id, name, keywords, country, ats_provider, visa_sponsorship, international_eligible, workplace_type, max_age_hours, active, last_checked_at, created_at FROM job_alerts WHERE user_id = ? ORDER BY created_at DESC LIMIT 50",
+                (user_id,),
             ).fetchall()
         ]
         notifs = [
@@ -154,9 +162,13 @@ def list_alerts_and_notifications(db_path: Optional[str] = None, limit: int = 50
                 "company": r[4], "apply_url": r[5], "posted_at": r[6], "status": r[7], "created_at": r[8],
             }
             for r in conn.execute(
-                "SELECT id, alert_id, canonical_job_id, title, company_name, apply_url, posted_at, status, created_at FROM alert_notifications ORDER BY id DESC LIMIT ?",
-                (limit,),
+                "SELECT id, alert_id, canonical_job_id, title, company_name, apply_url, posted_at, status, created_at FROM alert_notifications "
+                "WHERE alert_id IN (SELECT id FROM job_alerts WHERE user_id = ?) ORDER BY id DESC LIMIT ?",
+                (user_id, limit),
             ).fetchall()
         ]
-        unread = conn.execute("SELECT COUNT(*) FROM alert_notifications WHERE status = 'unread'").fetchone()[0]
+        unread = conn.execute(
+            "SELECT COUNT(*) FROM alert_notifications WHERE status = 'unread' "
+            "AND alert_id IN (SELECT id FROM job_alerts WHERE user_id = ?)", (user_id,)
+        ).fetchone()[0]
     return {"alerts": alerts, "notifications": notifs, "unread_count": unread}

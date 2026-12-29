@@ -335,8 +335,8 @@ class JobDiscoveryEngine:
                     )
             # 1. Fetch currently active jobs & canonical ids for this source from database
             active_db_rows = conn.execute(
-                "SELECT id, stable_id, status, source_updated_at FROM jobs WHERE stable_id LIKE ?",
-                (f"{source_prefix}%",),
+                "SELECT id, stable_id, status, source_updated_at FROM jobs WHERE stable_id LIKE ? ESCAPE '!'",
+                (source_prefix.replace("!", "!!").replace("_", "!_").replace("%", "!%") + "%",),
             ).fetchall()
             db_job_map = {r["stable_id"]: r for r in active_db_rows}
             canon_existing_ids = {

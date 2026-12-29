@@ -159,16 +159,17 @@ def list_linkedin_jobs(
             FROM jobs j
             LEFT JOIN applications a
                 ON (a.job_id = j.stable_id OR a.job_id = CAST(j.id AS TEXT))
-               AND (a.user_id = ? OR a.user_id = 1)
-            LEFT JOIN match_evaluations me
-                ON me.job_id = j.id AND me.user_id = ?
-            WHERE (
+               AND a.user_id = ?
+            LEFT JOIN match_evaluations me ON me.id = (
+                SELECT MAX(ev.id) FROM match_evaluations ev WHERE ev.user_id = ? AND ev.job_id = j.id
+            )
+            WHERE (j.owner_user_id IS NULL OR j.owner_user_id = ?) AND j.status != 'private_unassigned' AND (
                 LOWER(j.source_name) LIKE '%linkedin%'
                 OR LOWER(j.application_url) LIKE '%linkedin.com%'
                 OR LOWER(j.raw_data) LIKE '%linkedin.com%'
             )
         """
-        params: list[Any] = [user_id, user_id]
+        params: list[Any] = [user_id, user_id, user_id]
         if q:
             like_q = f"%{q.lower()}%"
             sql += " AND (LOWER(j.title) LIKE ? OR LOWER(j.company) LIKE ? OR LOWER(j.location) LIKE ?)"
@@ -256,14 +257,19 @@ def persist_linkedin_search_preferences(
     job_types: list[str],
     min_score: float,
     answers: dict[str, Any],
+    location: str | None = None,
 ) -> None:
     """Save preferences per candidate. Never write screening answers into shared YAML."""
     from src.matching.pipeline import enqueue
     from src.storage.db import get_db_connection
 
     existing = get_job_preferences(user_id)
-    save_job_preferences(user_id, {**existing, "employment_types":job_types,
-                                  "min_fit_threshold":round(min_score * 100, 2)})
+    prefs = {**existing, "employment_types": job_types, "min_fit_threshold": round(min_score * 100, 2)}
+    if answers:
+        prefs["screening_answers"] = {**(existing.get("screening_answers") or {}), **answers}
+    if location is not None:
+        prefs["target_locations"] = [location] if location else []
+    save_job_preferences(user_id, prefs)
     if job_types != existing["employment_types"]:
         with get_db_connection() as conn:
             enqueue(conn,user_id)

@@ -85,6 +85,7 @@ class ManualJobAdapter(BaseJobSourceAdapter):
             location=clean_loc,
             country=resolve_job_country(clean_loc) or "",
             is_remote=remote,
+            workplace_type="remote" if remote else "on-site",
             salary_info=salary_info,
             publication_date=datetime.now().isoformat(),
             application_url=application_url,

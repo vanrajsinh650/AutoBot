@@ -109,7 +109,7 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
                 if env.groq_api_key:
                     from langchain_openai import ChatOpenAI
                     return ChatOpenAI(
-                        model=env.groq_model or "openai/gpt-oss-120b",
+                        model=env.groq_model or "openai/gpt-oss-20b",
                         temperature=self.temperature or 0.0,
                         api_key=env.groq_api_key,
                         base_url=validate_gateway_url(env.groq_base_url or "https://api.groq.com/openai/v1"),
@@ -177,7 +177,7 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
         from langchain_openai import ChatOpenAI
         api_key = env.groq_api_key
         base_url = validate_gateway_url(env.groq_base_url or "https://api.groq.com/openai/v1")
-        model_name = env.groq_model or "openai/gpt-oss-120b"
+        model_name = env.groq_model or "openai/gpt-oss-20b"
         logger.info(f"[agent]🤖 LLM: Groq {model_name}[/agent]")
         return ChatOpenAI(
             model=model_name,

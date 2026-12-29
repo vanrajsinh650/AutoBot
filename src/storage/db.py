@@ -14,6 +14,7 @@ import sqlite3
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from src.application.screening import QUESTIONS, valid_city
 from src.storage.migrations import run_migrations
 
 
@@ -407,6 +408,9 @@ def save_scraped_job(
     now = datetime.now().isoformat()
 
     merged_raw = raw_data.copy() if isinstance(raw_data, dict) else {}
+    # Search criteria and scores belong to the candidate, not the shared catalog.
+    merged_raw.pop("search_keyword", None)
+    merged_raw.pop("match_percentage", None)
     merged_raw.update({
         "platform": platform_name,
         "platform_category": platform_category,
@@ -590,9 +594,9 @@ def get_apply_portals(
                 a.failure_reason
             FROM jobs j
             LEFT JOIN applications a ON (j.stable_id = a.job_id OR CAST(j.id AS TEXT) = a.job_id) AND a.user_id = ?
-            WHERE 1=1
+            WHERE (j.owner_user_id IS NULL OR j.owner_user_id = ?) AND j.status != 'private_unassigned'
         """
-        params: List[Any] = [user_id]
+        params: List[Any] = [user_id, user_id]
 
         if search_query:
             sql += " AND (LOWER(j.title) LIKE ? OR LOWER(j.company) LIKE ? OR LOWER(j.description) LIKE ? OR LOWER(j.source_name) LIKE ? OR LOWER(j.application_url) LIKE ? OR LOWER(j.raw_data) LIKE ?)"
@@ -601,9 +605,12 @@ def get_apply_portals(
 
         sql += " ORDER BY j.id DESC"
         if not search_query:
-            total_jobs_count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+            total_jobs_count = conn.execute("SELECT COUNT(*) FROM jobs WHERE (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned'", (user_id,)).fetchone()[0]
             if limit and 0 < limit <= 500 and not platform_category and not platform_name and (min_match_score is None or min_match_score <= 0.0):
-                sql += f" LIMIT {int(offset + limit)}"
+                # Allow for filtered titles and one more page when the saved
+                # cutoff is zero. A single page cannot tell us if Next exists.
+                sql += " LIMIT ?"
+                params.append(int(offset + 2 * limit))
             elif total_jobs_count > 5000:
                 scan_cap = 1500 if (limit is None or limit <= 0 or limit > 250) else min(1500, max(300, int((offset + limit) * 6)))
                 sql += f" LIMIT {scan_cap}"
@@ -1067,8 +1074,9 @@ def update_application_status(
         if not row:
             # Check in jobs table
             job_row = conn.execute(
-                "SELECT id, stable_id, title, company, location, application_url FROM jobs WHERE id = ? OR stable_id = ?",
-                (int(job_id_or_stable_id) if job_id_or_stable_id.isdigit() else -1, job_id_or_stable_id),
+                "SELECT id, stable_id, title, company, location, application_url FROM jobs "
+                "WHERE (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned' AND (id = ? OR stable_id = ?)",
+                (user_id, int(job_id_or_stable_id) if job_id_or_stable_id.isdigit() else -1, job_id_or_stable_id),
             ).fetchone()
             if not job_row:
                 return False
@@ -1238,7 +1246,7 @@ def get_candidate_profile(user_id: int, db_path: Optional[str] = None) -> Option
         for key in [
             "technical_skills", "primary_skills", "secondary_skills",
             "experience", "projects", "education", "certifications",
-            "achievements", "contact_info"
+            "achievements", "contact_info", "spoken_languages"
         ]:
             if d.get(key) and isinstance(d[key], str):
                 try:
@@ -1246,6 +1254,145 @@ def get_candidate_profile(user_id: int, db_path: Optional[str] = None) -> Option
                 except Exception:
                     pass
         return d
+
+
+def get_profile_facts(user_id: int, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Return structured provenance facts for the candidate."""
+    init_db(db_path)
+    with get_db_connection(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT fact_key, category, value_json, source, resume_version,
+                   supporting_text, verification_status, updated_at
+            FROM profile_facts WHERE user_id = ? ORDER BY category, fact_key
+            """,
+            (user_id,),
+        ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            try:
+                item["value"] = json.loads(item.pop("value_json") or '""')
+            except Exception:
+                item["value"] = item.pop("value_json", "")
+            out.append(item)
+        return out
+
+
+def sync_profile_facts(
+    conn: sqlite3.Connection,
+    user_id: int,
+    resume_version: int,
+    facts: List[Dict[str, Any]],
+) -> List[str]:
+    """Persist extracted facts with provenance and return changed fact keys."""
+    now = datetime.now().isoformat()
+    existing = {
+        r["fact_key"]: dict(r)
+        for r in conn.execute(
+            "SELECT fact_key, value_json, verification_status FROM profile_facts WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    }
+    changed: List[str] = []
+    for fact in facts:
+        key = str(fact.get("fact_key") or "").strip()
+        if not key:
+            continue
+        val_json = json.dumps(fact.get("value", ""), sort_keys=True)
+        prev = existing.get(key)
+        if prev and prev["value_json"] != val_json:
+            changed.append(key)
+        elif not prev:
+            changed.append(key)
+        conn.execute(
+            """
+            INSERT INTO profile_facts (
+                user_id, fact_key, category, value_json, source, resume_version,
+                supporting_text, verification_status, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, fact_key) DO UPDATE SET
+                category = excluded.category,
+                value_json = excluded.value_json,
+                source = excluded.source,
+                resume_version = excluded.resume_version,
+                supporting_text = excluded.supporting_text,
+                verification_status = excluded.verification_status,
+                updated_at = excluded.updated_at
+            """,
+            (
+                user_id,
+                key,
+                str(fact.get("category") or "general"),
+                val_json,
+                str(fact.get("source") or "resume_parser"),
+                resume_version,
+                str(fact.get("supporting_text") or "")[:400],
+                str(fact.get("verification_status") or "extracted"),
+                now,
+            ),
+        )
+    return changed
+
+
+def update_profile_fact(
+    user_id: int,
+    fact_key: str,
+    value: Any,
+    verification_status: str = "user_confirmed",
+    db_path: Optional[str] = None,
+) -> int:
+    """Update a single fact (user correction) and invalidate affected pending approvals."""
+    init_db(db_path)
+    now = datetime.now().isoformat()
+    with get_db_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO profile_facts (
+                user_id, fact_key, category, value_json, source, resume_version,
+                supporting_text, verification_status, updated_at
+            ) VALUES (?, ?, 'personal', ?, 'user_correction', NULL, 'Edited by candidate', ?, ?)
+            ON CONFLICT(user_id, fact_key) DO UPDATE SET
+                value_json = excluded.value_json,
+                source = 'user_correction',
+                supporting_text = 'Edited by candidate',
+                verification_status = excluded.verification_status,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, fact_key, json.dumps(value, sort_keys=True), verification_status, now),
+        )
+        invalidated = invalidate_pending_approvals(
+            conn, user_id, reason="profile_fact_updated", detail="Profile fact updated. Review again."
+        )
+        conn.commit()
+        return invalidated
+
+
+def invalidate_pending_approvals(
+    conn: sqlite3.Connection,
+    user_id: int,
+    *,
+    reason: str = "profile_changed",
+    detail: str = "Resume or profile changed. Review again.",
+) -> int:
+    """Invalidate un-transmitted approvals when resume, profile, or answers change."""
+    cur = conn.execute(
+        """
+        UPDATE application_queue
+        SET state = 'review',
+            approval = '',
+            signature = '',
+            lease = '',
+            reason = ?,
+            detail = ?,
+            updated = unixepoch()
+        WHERE user_id = ?
+          AND state IN ('approved', 'filling')
+          AND sent_at IS NULL
+        """,
+        (reason, detail, user_id),
+    )
+    return cur.rowcount
 
 
 def save_candidate_profile(user_id: int, profile: Dict[str, Any], db_path: Optional[str] = None) -> None:
@@ -1257,18 +1404,29 @@ def save_candidate_profile(user_id: int, profile: Dict[str, Any], db_path: Optio
 def write_profile(conn: sqlite3.Connection, user_id: int, profile: Dict[str, Any]) -> None:
     """Save or update candidate profile with strict tenant ownership."""
     now = datetime.now().isoformat()
+    full_name = profile.get("full_name", "")
+    parts = [p for p in str(full_name).split() if p]
+    first_name = profile.get("first_name") or (parts[0] if parts else "")
+    middle_name = profile.get("middle_name") or (" ".join(parts[1:-1]) if len(parts) > 2 else "")
+    last_name = profile.get("last_name") or (parts[-1] if len(parts) >= 2 else "")
     conn.execute(
         """
         INSERT INTO candidate_profiles (
-            user_id, full_name, email, phone, location, country,
+            user_id, full_name, first_name, middle_name, last_name,
+            email, phone, country_calling_code, location, country,
             headline, summary, technical_skills, primary_skills, secondary_skills,
             experience, projects, education, certifications, achievements, contact_info,
-            linkedin_url, portfolio_url, github_url, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            linkedin_url, portfolio_url, personal_website, github_url,
+            explicit_years_experience, spoken_languages, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
             full_name = excluded.full_name,
+            first_name = excluded.first_name,
+            middle_name = excluded.middle_name,
+            last_name = excluded.last_name,
             email = excluded.email,
             phone = excluded.phone,
+            country_calling_code = excluded.country_calling_code,
             location = excluded.location,
             country = excluded.country,
             headline = excluded.headline,
@@ -1284,14 +1442,21 @@ def write_profile(conn: sqlite3.Connection, user_id: int, profile: Dict[str, Any
             contact_info = excluded.contact_info,
             linkedin_url = excluded.linkedin_url,
             portfolio_url = excluded.portfolio_url,
+            personal_website = excluded.personal_website,
             github_url = excluded.github_url,
+            explicit_years_experience = excluded.explicit_years_experience,
+            spoken_languages = excluded.spoken_languages,
             updated_at = excluded.updated_at
         """,
         (
             user_id,
-            profile.get("full_name", ""),
+            full_name,
+            first_name,
+            middle_name,
+            last_name,
             profile.get("email", ""),
             profile.get("phone", ""),
+            profile.get("country_calling_code", ""),
             profile.get("location", ""),
             profile.get("country", ""),
             profile.get("headline", ""),
@@ -1307,7 +1472,10 @@ def write_profile(conn: sqlite3.Connection, user_id: int, profile: Dict[str, Any
             json.dumps(profile.get("contact_info", {})),
             profile.get("linkedin_url", ""),
             profile.get("portfolio_url", ""),
+            profile.get("personal_website", ""),
             profile.get("github_url", ""),
+            str(profile.get("explicit_years_experience", "")),
+            json.dumps(profile.get("spoken_languages", [])),
             now,
             now,
         ),
@@ -1342,7 +1510,7 @@ def get_job_preferences(user_id: int, db_path: Optional[str] = None) -> Dict[str
         d = dict(row)
         for key in [
             "employment_types", "target_roles", "primary_skills",
-            "secondary_skills", "target_locations", "eligible_countries"
+            "secondary_skills", "target_locations", "eligible_countries", "screening_answers"
         ]:
             if d.get(key) and isinstance(d[key], str):
                 try:
@@ -1354,6 +1522,20 @@ def get_job_preferences(user_id: int, db_path: Optional[str] = None) -> Dict[str
 
 def save_job_preferences(user_id: int, prefs: Dict[str, Any], db_path: Optional[str] = None) -> None:
     """Save or update job preferences for a user."""
+    answers = prefs.get("screening_answers", {})
+    if not isinstance(answers, dict):
+        raise TypeError("Screening answers must be an object.")
+    allowed = ("expected_salary", "years_of_experience", "work_authorization", "sponsorship_required",
+               "notice_period", "current_salary", "current_city", "availability", "willing_to_relocate", *QUESTIONS)
+    city = answers.get("current_city", "")
+    if city and not valid_city(city):
+        raise ValueError("Use a city and country, with an optional state, separated by commas.")
+    for key in QUESTIONS:
+        if answers.get(key, "") not in ("", "Yes", "No"):
+            raise ValueError("Choose Yes, No or Ask me.")
+    if len(str(answers.get("current_salary", ""))) > 100:
+        raise ValueError("Current salary is too long.")
+    answers = {key: str(answers[key]).strip() for key in allowed if answers.get(key) is not None}
     init_db(db_path)
     now = datetime.now().isoformat()
     with get_db_connection(db_path) as conn:
@@ -1362,8 +1544,8 @@ def save_job_preferences(user_id: int, prefs: Dict[str, Any], db_path: Optional[
             INSERT INTO job_preferences (
                 user_id, employment_types, target_roles, primary_skills, secondary_skills,
                 experience_level, work_arrangement, target_locations, eligible_countries,
-                min_salary, min_fit_threshold, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                min_salary, min_fit_threshold, created_at, updated_at, screening_answers
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 employment_types = excluded.employment_types,
                 target_roles = excluded.target_roles,
@@ -1375,6 +1557,7 @@ def save_job_preferences(user_id: int, prefs: Dict[str, Any], db_path: Optional[
                 eligible_countries = excluded.eligible_countries,
                 min_salary = excluded.min_salary,
                 min_fit_threshold = excluded.min_fit_threshold,
+                screening_answers = COALESCE(excluded.screening_answers, job_preferences.screening_answers),
                 updated_at = excluded.updated_at
             """,
             (
@@ -1391,6 +1574,7 @@ def save_job_preferences(user_id: int, prefs: Dict[str, Any], db_path: Optional[
                 float(prefs.get("min_fit_threshold", 60.0)),
                 now,
                 now,
+                json.dumps(answers) if "screening_answers" in prefs else None,
             ),
         )
         conn.commit()

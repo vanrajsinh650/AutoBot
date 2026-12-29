@@ -65,7 +65,7 @@ async def get_jobs(request: web.Request) -> web.Response:
                 COALESCE(j.description, '') as description
             FROM applications a
             LEFT JOIN jobs j ON (a.job_id = j.stable_id OR a.job_id = CAST(j.id AS TEXT))
-            WHERE a.user_id = ?
+            WHERE a.user_id = ? AND (j.owner_user_id IS NULL OR j.owner_user_id = a.user_id)
         """
         params: list[Any] = [user_id]
         if status_filter:
@@ -92,19 +92,21 @@ async def get_jobs(request: web.Request) -> web.Response:
         for row in rows:
             r_dict = dict(row)
             jid = str(r_dict.get("job_id") or "")
-            m_jid = re.search(r"(\d{6,15})", jid)
+            m_jid = re.fullmatch(r"(?:linkedin[:_])?(\d{6,15})", jid, re.IGNORECASE)
             r_dict["linkedin_url"] = f"https://www.linkedin.com/jobs/view/{m_jid.group(1)}/" if m_jid else ""
             jobs.append(r_dict)
         return web.json_response({"total": total, "jobs": jobs})
 
 
 async def get_apply_portals_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     category_param = request.query.get("category", "").strip().lower()
     platform_param = request.query.get("platform", "").strip()
     search_query = request.query.get("q", "").strip()
     try:
-        limit = min(500, max(0, int(request.query.get("limit","50"))))
+        limit = min(200, max(1, int(request.query.get("limit", "50")) or 50))
         offset = max(0, int(request.query.get("offset","0")))
     except ValueError:
         return web.json_response({"error":"Invalid page."}, status=400)
@@ -137,16 +139,22 @@ async def get_apply_portals_handler(request: web.Request) -> web.Response:
         limit=limit,
         offset=offset,
     )
+    from src.application.reviewed import BATCH_SIZE
     from src.application.reviewed import enabled as reviewed_apply_enabled
 
+    data.setdefault("limit", limit)
+    data.setdefault("has_more", offset + len(data["jobs"]) < data.get("filtered_total", 0))
     data["configured_threshold"] = cutoff
     data["reviewed_apply"] = reviewed_apply_enabled()
+    data["batch_size"] = BATCH_SIZE
     return web.json_response(data)
 
 
 async def delete_portals_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
-    if os.getenv("AUTOBOT_STRICT_AUTH") == "1" or user_id != 1:
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
+    if os.getenv("AUTOBOT_STRICT_AUTH") != "0" or user_id != 1:
         return web.json_response({"error": "Shared job records cannot be deleted here."},status=403)
     try:
         data: dict[str, Any] = {}
@@ -182,7 +190,9 @@ async def delete_portals_handler(request: web.Request) -> web.Response:
 
 
 async def apply_portals_bot_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     try:
         data = await request.json()
     except (ValueError, TypeError):
@@ -232,7 +242,9 @@ async def apply_portals_bot_handler(request: web.Request) -> web.Response:
 
 
 async def apply_direct_link_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     try:
         data = await request.json()
     except (ValueError, TypeError):
@@ -266,7 +278,9 @@ async def apply_direct_link_handler(request: web.Request) -> web.Response:
 
 
 async def get_proof_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     filename = request.match_info.get("filename", "")
     if not re.match(r"^[a-zA-Z0-9_\-\.]+\.png$", filename) or ".." in filename:
         return web.json_response({"error": "Invalid proof filename"}, status=400)
@@ -280,7 +294,7 @@ async def get_proof_handler(request: web.Request) -> web.Response:
     proof_file = (proof_dir(user_id) if private else PROOF_DIR) / filename
     if not (private or legacy) or proof_file.is_symlink() or not proof_file.is_file():
         return web.json_response({"error": "Proof screenshot not found"}, status=404)
-    return web.FileResponse(proof_file)
+    return web.FileResponse(proof_file,headers={"Cache-Control":"private, no-store"})
 
 
 async def prepare_application_handler(request: web.Request) -> web.Response:
@@ -290,7 +304,11 @@ async def prepare_application_handler(request: web.Request) -> web.Response:
         stable_id = data.get("stable_id")
 
         with get_db_connection() as conn:
-            row = conn.execute("SELECT * FROM jobs WHERE stable_id = ?", (stable_id,)).fetchone()
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE stable_id = ? "
+                "AND (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned'",
+                (stable_id, user_id),
+            ).fetchone()
             if not row:
                 return web.json_response({"error": "Job not found"}, status=404)
             job = NormalizedJob(
@@ -318,7 +336,12 @@ async def approve_application_pack_handler(request: web.Request) -> web.Response
         if type(approved) is not bool:
             return web.json_response({"error": "Send an explicit approval or revocation."}, status=400)
 
-        ok = ApplicationPreparationService().set_user_approval(user_id=user_id, pack_id=pack_id, approved=approved)
+        cover = data.get("cover_letter")
+        if cover is not None and not isinstance(cover, str):
+            return web.json_response({"error": "Cover letter must be text."}, status=400)
+        ok = ApplicationPreparationService().set_user_approval(
+            user_id=user_id, pack_id=pack_id, approved=approved, cover_letter=cover
+        )
         if not ok:
             with get_db_connection() as conn:
                 pack_exists = conn.execute("SELECT user_id FROM application_packs WHERE id = ?", (pack_id,)).fetchone()
@@ -372,7 +395,7 @@ async def get_tracker_handler(request: web.Request) -> web.Response:
             SELECT e.id, e.job_id, e.event_type, e.status, e.user_confirmed, e.created_at,
                    j.title, j.company, j.location, j.application_url, j.stable_id
             FROM application_events e
-            JOIN jobs j ON e.job_id = j.id
+            JOIN jobs j ON e.job_id = j.id AND (j.owner_user_id IS NULL OR j.owner_user_id = e.user_id)
             WHERE e.user_id = ?
             ORDER BY e.id DESC
             """,
@@ -487,10 +510,11 @@ async def _public_job_form(request):
             """
             SELECT j.*, a.url AS tracked_url, a.apply_type AS tracked_type
               FROM jobs j LEFT JOIN applications a ON a.job_id = j.stable_id AND a.user_id = ?
-             WHERE j.stable_id = ? OR CAST(j.id AS TEXT) = ?
+             WHERE (j.owner_user_id IS NULL OR j.owner_user_id = ?) AND j.status != 'private_unassigned'
+               AND (j.stable_id = ? OR CAST(j.id AS TEXT) = ?)
              ORDER BY (j.stable_id = ?) DESC LIMIT 1
             """,
-            (user_id, identifier, identifier, identifier),
+            (user_id, user_id, identifier, identifier, identifier),
         ).fetchone()
     if not row:
         return None, "Job not found."
@@ -567,14 +591,18 @@ async def resolve_apply_url_handler(request: web.Request) -> web.Response:
 
 
 async def get_learned_qa_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     rules = get_learned_qa_rules(user_id=user_id, active_only=True)
     pending = get_pending_form_questions(user_id=user_id, status="pending")
     return web.json_response({"rules": rules, "pending_questions": pending})
 
 
 async def save_learned_qa_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     try:
         data = await request.json()
     except (ValueError, TypeError):
@@ -599,7 +627,9 @@ async def save_learned_qa_handler(request: web.Request) -> web.Response:
 
 
 async def delete_learned_qa_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     rule_id_raw = request.match_info.get("id") or ""
     if not rule_id_raw.isdigit():
         return web.json_response({"error": "Invalid rule ID"}, status=400)
@@ -609,20 +639,30 @@ async def delete_learned_qa_handler(request: web.Request) -> web.Response:
 
 
 async def get_portal_pending_questions_handler(request: web.Request) -> web.Response:
-    user_id = get_current_user_id(request) or 1
+    user_id = get_current_user_id(request)
+    if not user_id:
+        return web.json_response({"error": "Authentication required"}, status=401)
     job_id = request.match_info.get("id") or ""
     return web.json_response({"job_id": job_id, "questions": get_pending_form_questions(user_id=user_id, job_id=job_id, status="pending")})
 
 
 async def reviewed_applications(request: web.Request) -> web.Response:
-    from src.application.reviewed import enabled, list_tasks, queue_action
+    from src.application.reviewed import enabled, queue_action, queue_snapshot
     if not enabled():
         return web.json_response({"error": "Reviewed submission is disabled."}, status=409)
-    if not (request.headers.get("Authorization", "").startswith("Bearer ") or request.cookies.get("auth_token")):
-        return web.json_response({"error": "Please sign in."}, status=401)
     uid = get_current_user_id(request, allow_fallback=False)
     if not uid:
         return web.json_response({"error": "Please sign in."}, status=401)
+    if os.getenv("AUTOBOT_STRICT_AUTH") != "0" and not (
+        request.headers.get("Authorization", "").startswith("Bearer ") or request.cookies.get("auth_token")
+    ):
+        return web.json_response({"error": "Please sign in."}, status=401)
+    if request.method=="GET" and request.query.get("supply")=="1":
+        from src.application.capacity import supply
+        return web.json_response(await asyncio.to_thread(supply, uid),headers={"Cache-Control":"private, no-store"})
+    cursor = request.query.get("cursor", "0")
+    if not re.fullmatch(r"0|[0-3]\.[0-9]{1,12}\.[0-9]{1,18}", cursor):
+        return web.json_response({"error":"Invalid cursor."}, status=400)
     if request.method == "POST":
         if request.content_type != "application/json":
             return web.json_response({"error": "Expected a JSON review."}, status=415)
@@ -639,11 +679,11 @@ async def reviewed_applications(request: web.Request) -> web.Response:
             return web.json_response({"error": str(exc)}, status=400)
     from src.application.email_code import challenge
 
-    tasks = await asyncio.to_thread(list_tasks, uid)
-    for task in tasks:
+    snapshot = await asyncio.to_thread(queue_snapshot, uid, cursor)
+    for task in snapshot["tasks"]:
         if task["state"] == "waiting_email_code":
             task["challenge"] = challenge(uid, task["key"])
-    return web.json_response({"tasks": tasks})
+    return web.json_response(snapshot)
 
 
 async def submit_email_code(request: web.Request) -> web.Response:
@@ -653,8 +693,9 @@ async def submit_email_code(request: web.Request) -> web.Response:
     if not enabled():
         return web.json_response({"error": "Reviewed submission is disabled."}, status=409)
     uid = get_current_user_id(request, allow_fallback=False)
-    if not uid or request.query or not (
-        request.headers.get("Authorization", "").startswith("Bearer ") or request.cookies.get("auth_token")
+    if not uid or request.query or (
+        os.getenv("AUTOBOT_STRICT_AUTH") != "0"
+        and not (request.headers.get("Authorization", "").startswith("Bearer ") or request.cookies.get("auth_token"))
     ):
         return web.json_response({"error": "Please sign in."}, status=401)
     if request.content_type != "application/json":
@@ -673,10 +714,94 @@ async def submit_email_code(request: web.Request) -> web.Response:
     return web.json_response({"accepted": True}, status=202)
 
 
+async def application_mode_handler(request: web.Request) -> web.Response:
+    from src.application import dispatch
+    from src.application.reviewed import auto_enqueue_eligible, enabled, set_application_mode
+
+    uid = get_current_user_id(request)
+    if request.method == "GET":
+        with get_db_connection() as conn:
+            return web.json_response({**dispatch.policy(conn, uid), "reviewed_apply": enabled()})
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Invalid JSON body."}, status=400)
+    try:
+        policy = set_application_mode(
+            uid,
+            mode=body.get("mode"),
+            daily_limit=body.get("daily_limit"),
+            scope=body.get("scope") if isinstance(body.get("scope"), dict) else None,
+            authorize=bool(body.get("authorize")),
+            revoke=bool(body.get("revoke")),
+        )
+        queued = []
+        if body.get("enqueue") and policy.get("application_mode") == "automatic" and policy.get("authorized_at"):
+            queued = auto_enqueue_eligible(uid)
+        return web.json_response({"success": True, "policy": policy, "auto_queued": queued})
+    except (ValueError, TypeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+
+async def attention_answer_handler(request: web.Request) -> web.Response:
+    from src.application.reviewed import queue_action, queue_snapshot
+
+    uid = get_current_user_id(request)
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Invalid JSON body."}, status=400)
+    try:
+        action = body.get("action") or "reuse"
+        queue_action(uid, {**body, "action": action})
+        return web.json_response(queue_snapshot(uid))
+    except (ValueError, TypeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+
+async def saved_answers_handler(request: web.Request) -> web.Response:
+    from src.application import questions
+
+    uid = get_current_user_id(request)
+    scope_key = request.match_info.get("scope", "").strip()
+    if request.method == "GET":
+        with get_db_connection() as conn:
+            return web.json_response({"saved_answers": questions.list_saved_answers(conn, uid)})
+    if not scope_key:
+        return web.json_response({"error": "Missing answer scope."}, status=400)
+    try:
+        if request.method == "DELETE":
+            with get_db_connection() as conn:
+                conn.execute("begin immediate")
+                invalidated = questions.delete_saved_answer(conn, uid, scope_key)
+                conn.commit()
+            return web.json_response({"success": True, "invalidated_approvals": invalidated})
+        body = await request.json()
+        with get_db_connection() as conn:
+            conn.execute("begin immediate")
+            invalidated = questions.update_saved_answer(
+                conn,
+                uid,
+                scope_key,
+                str(body.get("value") or ""),
+                str(body.get("reuse_mode") or "remember_auto"),
+            )
+            conn.commit()
+        return web.json_response({"success": True, "invalidated_approvals": invalidated})
+    except (ValueError, TypeError) as exc:
+        return web.json_response({"error": str(exc)}, status=400)
+
+
 def register_routes(app: web.Application) -> None:
     app.router.add_post("/api/v1/applications/email-code", submit_email_code)
     app.router.add_get("/api/v1/applications/reviewed", reviewed_applications)
     app.router.add_post("/api/v1/applications/reviewed", reviewed_applications)
+    app.router.add_get("/api/v1/applications/mode", application_mode_handler)
+    app.router.add_post("/api/v1/applications/mode", application_mode_handler)
+    app.router.add_post("/api/v1/applications/attention", attention_answer_handler)
+    app.router.add_get("/api/v1/applications/saved-answers", saved_answers_handler)
+    app.router.add_put("/api/v1/applications/saved-answers/{scope}", saved_answers_handler)
+    app.router.add_delete("/api/v1/applications/saved-answers/{scope}", saved_answers_handler)
     app.router.add_get("/api/v1/applications/jobs", get_jobs)
     app.router.add_get("/api/v1/applications/portals", get_apply_portals_handler)
     app.router.add_post("/api/v1/applications/portals/delete", delete_portals_handler)
@@ -712,3 +837,9 @@ def register_routes(app: web.Application) -> None:
     app.router.add_post("/api/privacy/delete-account", delete_account_handler)
     app.router.add_get("/api/applications/reviewed", reviewed_applications)
     app.router.add_post("/api/applications/reviewed", reviewed_applications)
+    app.router.add_get("/api/applications/mode", application_mode_handler)
+    app.router.add_post("/api/applications/mode", application_mode_handler)
+    app.router.add_post("/api/applications/attention", attention_answer_handler)
+    app.router.add_get("/api/applications/saved-answers", saved_answers_handler)
+    app.router.add_put("/api/applications/saved-answers/{scope}", saved_answers_handler)
+    app.router.add_delete("/api/applications/saved-answers/{scope}", saved_answers_handler)

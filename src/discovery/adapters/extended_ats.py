@@ -345,7 +345,7 @@ class ExtendedPublicATSAdapter(BaseJobSourceAdapter):
                     location=loc,
                     description=str(item.get("content_plain") or item.get("content") or ""),
                     emp_raw=f"{item.get('employment_type') or ''} {item.get('location_type') or ''}",
-                    posted_at=str(item.get("first_published_at") or item.get("created_at") or item.get("updated_at") or ""),
+                    posted_at=str(item.get("first_published_at") or item.get("created_at") or ""),
                     raw_id=str(item.get("id") or ""),
                     raw_data=item,
                 ))
@@ -395,7 +395,7 @@ class ExtendedPublicATSAdapter(BaseJobSourceAdapter):
                         location=loc,
                         description=str(item.get("description") or ""),
                         emp_raw="remote" if item.get("is_remote") else str(item.get("contract_details") or ""),
-                        posted_at=str(item.get("created_at") or item.get("updated_at") or ""),
+                        posted_at=str(item.get("created_at") or ""),
                         raw_id=jhash,
                         raw_data=item,
                     ))

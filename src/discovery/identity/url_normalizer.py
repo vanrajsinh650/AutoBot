@@ -92,9 +92,7 @@ def normalize_job_url(raw_url: str) -> NormalizedURL:
         kl = k.lower()
         if kl.startswith("utm_") or kl in TRACKING_PARAMS:
             continue
-        if kl in IDENTITY_QUERY_PARAMS or len(kl) <= 24:
-            # Keep non-tracking params (sorted for deterministic canonical comparison)
-            kept.append((k, v))
+        kept.append((k, v))
     kept.sort(key=lambda pair: (pair[0].lower(), pair[1]))
 
     query = urlencode(kept, doseq=True)

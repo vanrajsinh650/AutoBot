@@ -312,7 +312,12 @@ async def test_globally_shared_jobs_contain_no_candidate_pii(client: TestClient,
     headers_a = two_users["headers_a"]
     headers_b = two_users["headers_b"]
 
-    # User A imports a public job
+    # A manual import is private. Seed a genuinely shared vacancy separately.
+    from src.storage.db import save_scraped_job
+    save_scraped_job(title="Public Engineer", company="Shared", location="Remote",
+                     description="Python", source_name="Greenhouse", job_id="public-test",
+                     apply_url="https://boards.greenhouse.io/shared/jobs/1234567", match_score=0.8)
+
     await client.post(
         "/api/discovery/import",
         headers=headers_a,
@@ -328,11 +333,14 @@ async def test_globally_shared_jobs_contain_no_candidate_pii(client: TestClient,
     resp_b = await client.get("/api/discovery/jobs", headers=headers_b)
     assert resp_b.status == 200
     jobs = (await resp_b.json())["jobs"]
-    assert len(jobs) >= 1
+    assert any(job["title"] == "Public Engineer" for job in jobs)
+    assert all(job["title"] != "Cloud Architect" for job in jobs)
 
     for job in jobs:
         # Check that no candidate fields exist in the job record
         assert "user_id" not in job
+        assert "raw_data" not in job
+        assert "owner_user_id" not in job
         assert "candidate_name" not in job
         assert "resume_summary" not in job
         assert "email" not in job

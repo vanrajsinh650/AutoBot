@@ -126,7 +126,8 @@ async def test_staging_routes_absent_when_sqlite_default(isolated_test_database)
     client = TestClient(server)
     await client.start_server()
     try:
-        resp = await client.get("/api/staging/drafts")
+        headers = {"Authorization": "Bearer " + create_session(1, "default@autobot.local")}
+        resp = await client.get("/api/staging/drafts", headers=headers)
         assert resp.status == 404
     finally:
         await client.close()
@@ -524,7 +525,8 @@ async def test_sqlite_flow_unchanged(isolated_test_database):
     try:
         resp = await client.get("/api/status")
         assert resp.status == 200
-        resp = await client.get("/api/staging/drafts")
+        headers = {"Authorization": "Bearer " + create_session(1, "default@autobot.local")}
+        resp = await client.get("/api/staging/drafts", headers=headers)
         assert resp.status == 404
     finally:
         await client.close()

@@ -1,0 +1,145 @@
+/* Shared motion stage. The instrument keeps its proportions on every screen. */
+.summit {
+  --signal:#adfa77; --travel:0;
+  --gutter:max(6vw,(100vw - 1460px)/2);
+  background:radial-gradient(ellipse 53% 74% at 76% 47%,#075d43 0%,#043227 40%,#041814 67%,transparent 97%),#040f0d;
+  color:#f5fff9; position:relative; isolation:isolate; overflow:hidden;
+  display:grid; grid-template-columns:46% 54%; align-items:center;
+  padding:0 var(--gutter); text-align:left;
+}
+.summit::before {
+  content:""; position:absolute; inset:0; z-index:-1;
+  background:radial-gradient(ellipse at 84% 26%,#35ffc046,transparent 30%),
+    radial-gradient(ellipse at 29% 98%,#14be772e,transparent 28%);
+  animation:aurora 10s ease-in-out infinite alternate;
+}
+@keyframes aurora { to { transform:translate(-11%,12%) scale(1.3); opacity:.53; } }
+.currents { position:absolute; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; mask-image:linear-gradient(110deg,#0005 16%,#000 75%); }
+.planetarium {
+  grid-area:1/2; position:relative; width:115%; margin:0 -7.5%;
+  aspect-ratio:760/660; pointer-events:none; transform:translateY(calc(10% * var(--travel)));
+}
+.flight { pointer-events:auto; position:absolute; inset:0; width:100%; height:100%; }
+.dial-poster { position:absolute; width:70%; inset:15%; filter:drop-shadow(0 20px 40px #001f15); }
+.has-instrument .dial-poster { visibility:hidden; }
+.ascent {
+  grid-area:1/1; position:relative; padding:clamp(45px,4.4vw,90px) 0;
+  transform:translateY(calc(-12% * var(--travel)));
+}
+.bearing {
+  display:flex; align-items:center; gap:10px;
+  font:640 11px/1.4 Inter,sans-serif; text-transform:uppercase; letter-spacing:.16em; color:#146641; margin:0;
+}
+.summit .bearing { color:#bdf9b5; }
+.bearing i { height:1px; width:28px; background:currentColor; opacity:.6; }
+.summit .ascent :is(h1,h2) {
+  font:540 clamp(60px,7.1vw,120px)/1.025 Inter,sans-serif;
+  letter-spacing:-.069em; color:#f7fffa; margin:clamp(18px,1.65vw,32px) 0;
+}
+.ascent :is(h1,h2)>* { display:block; }
+.summit .ascent :is(h1,h2) em {
+  width:fit-content; padding:0 .13em .08em 0; margin-block:0 -.075em;
+  font:italic 400 1.24em/.95 'Instrument Serif',serif; letter-spacing:-.04em;
+  background:linear-gradient(105deg,#d7ff94,#73ffac 23%,#51eabd 41%,#f1ffb4 60%,#79ffbe 80%,#d7ff94);
+  background-size:230% 100%; background-clip:text; color:transparent;
+}
+.summit .lead { font-size:clamp(16px,1.26vw,21px); line-height:1.58; letter-spacing:-.014em; max-width:25em; color:#bed4cb; margin:0; text-wrap:pretty; }
+.summit-actions { display:flex; align-items:center; gap:14px; margin-top:clamp(24px,2.2vw,46px); }
+.summit button,.summit a { cursor:pointer; border:none; padding:0; color:inherit; font-family:inherit; background:none; text-decoration:none; }
+.summit-actions :is(a,button) {
+  display:inline-flex; align-items:center; justify-content:center; gap:12px;
+  height:55px; padding:0 26px; font-size:15px; font-weight:580; letter-spacing:-.02em;
+  border-radius:40px; background:#bafce10b; border:1px solid #c3ffe443;
+  color:#effff7; transition:color .25s,box-shadow .32s;
+}
+.summit-actions .go { background:var(--signal); color:#06281c; border-color:transparent; box-shadow:0 3px 33px #7eff8123; }
+.summit-actions .go:is(:hover,:focus-visible) { box-shadow:inset 0 -60px #d3ff9b,0 6px 35px #80ff8252; }
+.summit-actions .tour-trigger:is(:hover,:focus-visible) { box-shadow:inset 0 -60px #ccffe31f; }
+.basecamp {
+  grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; position:relative;
+  padding-block:19px; border-top:1px solid #ceffe52b; gap:20px;
+}
+.stops { display:flex; align-items:center; gap:clamp(24px,4vw,78px); }
+.stops button {
+  position:relative; display:flex; align-items:center; gap:12px; min-height:46px;
+  font-size:16px; font-weight:550; letter-spacing:-.025em; color:#97b1a7; transition:color .4s;
+}
+.stops button::after {
+  content:""; background:var(--signal); position:absolute; top:-20px; width:100%; height:2px;
+  transform:scaleX(0); transform-origin:left; transition:transform .48s;
+  box-shadow:0 0 15px #92ff938c;
+}
+.stops button[aria-pressed=true]::after { transform:scaleX(1); }
+.stops b { font:500 12px ui-monospace,monospace; color:inherit; }
+.stops button:is(:hover,[aria-pressed=true]) { color:white; }
+.stops button[aria-pressed=true] b { color:var(--signal); }
+.summit .step-link { display:flex; gap:18px; align-items:center; font-size:14px; color:#d4eee2; }
+.step-link span:first-child { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.step-link span:last-child { border-radius:50%; width:38px; height:38px; display:grid; place-items:center; color:var(--signal); border:1px solid #ddffed44; font-size:20px; transition:transform .3s; }
+.step-link:hover span:last-child { transform:rotate(45deg); }
+.summit :is(a,button):focus-visible { outline:3px solid #cbff91; outline-offset:4px; }
+@keyframes pop { 35% {transform:scale(1.055,.93)} 65% {transform:scale(.98,1.05)} }
+@keyframes crest { from { transform:translateY(32%) rotate(1deg); opacity:0 } }
+@keyframes spectrum { to { background-position:100% 0; } }
+@keyframes surface-in { from { opacity:0; transform:translateY(4%) scale(.86) rotate(-12deg); } }
+@media(prefers-reduced-motion:no-preference) {
+  .summit-actions>*:hover { animation:pop .5s; }
+  .summit .ascent>*:not(h1,h2),.ascent :is(h1,h2)>* { animation:crest .86s cubic-bezier(.21,.83,.22,1) backwards; }
+  .summit .ascent :is(h1,h2) em { animation:crest .91s .1s backwards,spectrum 5s ease-in-out infinite alternate; }
+  .summit .ascent .lead { animation-delay:.18s; }
+  .summit .ascent .summit-actions { animation-delay:.25s; }
+  .flight { animation:surface-in 1.12s cubic-bezier(.12,.68,.22,1) backwards; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .summit::before { animation:none; }
+  .summit * { transition:none; }
+}
+@media(max-width:1130px) {
+  .summit { --gutter:4.4vw; }
+  .stops { gap:26px; }
+  .stops button { font-size:15px; gap:8px; }
+  .summit-actions :is(a,button) { padding-inline:18px; height:49px; font-size:14px; gap:8px; }
+}
+@media(max-width:950px) {
+  .summit .step-link { font-size:13px; gap:12px; }
+  .stops { gap:20px; }
+  .summit .lead { font-size:15px; }
+  .summit-actions { gap:9px; }
+  .summit-actions :is(a,button) { font-size:13px; padding-inline:15px; }
+}
+@media(max-width:800px) {
+  .currents { mask-image:linear-gradient(transparent 25%,black 67%); }
+  .summit { padding-top:36px; display:flex; flex-direction:column; --gutter:5vw;
+    background:radial-gradient(ellipse at 55% 64%,#085139,transparent 57%),#040f0d; }
+  .ascent { text-align:center; padding:0; }
+  .ascent .bearing,.summit-actions { justify-content:center; }
+  .ascent .bearing { font-size:10px; }
+  .summit .ascent :is(h1,h2) { font-size:clamp(48px,11.9vw,72px); margin:15px 0; }
+  .summit .ascent :is(h1,h2) em { margin-inline:auto; padding-inline:.13em; }
+  .summit .lead { max-width:400px; margin:auto; font-size:14px; }
+  .summit-actions { margin-top:20px; }
+  .summit-actions :is(a,button) { height:45px; }
+  .planetarium { order:1; width:min(99vw,530px); margin:-4px 0; }
+  .basecamp { order:2; flex-direction:column; gap:2px; padding:7px 0 14px; width:100%; }
+  .stops { width:min(100%,420px); justify-content:space-between; gap:0; }
+  .stops button { font-size:14px; gap:5px; }
+  .stops button::after { top:-8px; }
+  .stops b { font-size:11px; }
+  .step-link span:last-child { width:26px; height:26px; font-size:15px; }
+  .summit .step-link { min-height:38px; }
+}
+@media(max-width:370px) {
+  .summit-actions :is(a,button) { font-size:12px; padding-inline:11px; }
+  .stops button { font-size:13px; }
+}
+
+/* Keep the scene and step navigation together on landscape laptops. */
+@media(min-width:1051px) {
+  .summit { grid-template-rows:clamp(515px,calc(100svh - 163px),min(49vw,800px)) auto; }
+  .planetarium { width:min(115%,max(638px,calc(125svh - 187px))); justify-self:center; margin:0; }
+  .ascent { padding:18px 0; }
+}
+@media(min-width:1300px) and (max-height:780px) {
+  .summit .ascent :is(h1,h2) { font-size:min(7.1vw,96px); }
+}
+@media(forced-colors:active) { .summit .ascent :is(h1,h2) em { color:CanvasText; } }

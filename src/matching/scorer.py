@@ -11,10 +11,10 @@ Never fabricates candidate experience or credentials.
 Never presents score as real ATS score or hiring probability.
 """
 
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Set, Tuple
-
 
 DISCLAIMER_NOTICE = (
     "NOTICE: This deterministic Fit Score is an automated heuristic qualification estimate "
@@ -102,6 +102,7 @@ class DeterministicFitScorer:
     WEIGHT_PREFERRED_SKILLS = 0.10
 
     @staticmethod
+    @lru_cache(maxsize=8192)
     def _skill_matches(target_skill: str, candidate_skill: str) -> bool:
         """
         Check if a candidate skill matches a required/preferred skill.
@@ -264,18 +265,21 @@ class DeterministicFitScorer:
             missing_requirements.append(f"Role Title Variance: '{job_title}' differs from target roles ({', '.join(target_roles)})")
 
         # ── 4. Experience & Education (15%) ───────────────────────────
-        # Estimate candidate years of experience from experience records
-        candidate_years = 0.0
-        for exp in (candidate_profile.get("experience") or []):
-            candidate_years += 1.5  # average default per documented role
-        if candidate_years == 0 and (candidate_profile.get("headline") or exp_corpus):
-            candidate_years = 2.0
+        # Counting roles inflates internships, overlapping positions and academic work.
+        # Use only an explicit professional experience answer for this comparison.
+        answers = candidate_preferences.get("screening_answers") or {}
+        years = answers.get("years_of_experience") if isinstance(answers, dict) else None
+        documented = re.fullmatch(r"(\d{1,2}(?:[.]\d+)?)\s*(?:years?|yrs?)?", str(years).strip(), re.IGNORECASE)
+        candidate_years = float(documented[1]) if documented else None
 
         required_years = job_reqs.min_years_experience
         if required_years > 0:
-            if candidate_years >= required_years:
+            if candidate_years is None:
+                exp_score = 0.0
+                missing_requirements.append(f"Verify professional experience ({required_years:.1f} years required)")
+            elif candidate_years >= required_years:
                 exp_score = 100.0
-                matched_requirements.append(f"Experience Level: {candidate_years:.1f} yrs exceeds required {required_years:.1f} yrs")
+                matched_requirements.append(f"Experience Level: {candidate_years:.1f} yrs meets required {required_years:.1f} yrs")
             else:
                 ratio = candidate_years / required_years
                 exp_score = max(30.0, ratio * 100.0)
@@ -285,15 +289,17 @@ class DeterministicFitScorer:
 
         # Degree check
         edu_list = candidate_profile.get("education") or []
-        has_edu_evidence = bool(
-            exp_corpus and any(k in exp_corpus for k in ("b.tech", "b.e.", "bachelor", "university", "college", "degree"))
-        )
-        if job_reqs.required_degree and (edu_list or has_edu_evidence):
-            matched_requirements.append(f"Education: Candidate holds degrees ({max(len(edu_list), 1)} records on file)")
+        if job_reqs.required_degree and any(
+            isinstance(record, dict) and record.get("completed") is True
+            and str(record.get("degree", "")).casefold() == job_reqs.required_degree.casefold()
+            for record in edu_list
+        ):
+            matched_requirements.append(f"Education: completed {job_reqs.required_degree}")
             edu_score = 100.0
         elif not job_reqs.required_degree:
             edu_score = 90.0
         else:
+            missing_requirements.append(f"Verify degree requirement: {job_reqs.required_degree}")
             edu_score = 60.0
 
         experience_edu_score = round((exp_score * 0.6) + (edu_score * 0.4), 2)

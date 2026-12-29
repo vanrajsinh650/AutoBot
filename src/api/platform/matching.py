@@ -32,9 +32,15 @@ async def evaluate_job_handler(request: web.Request) -> web.Response:
 
         with get_db_connection() as conn:
             if stable_id:
-                row = conn.execute("SELECT * FROM jobs WHERE stable_id = ?", (stable_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE stable_id = ? AND (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned'",
+                    (stable_id, user_id),
+                ).fetchone()
             else:
-                row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM jobs WHERE id = ? AND (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned'",
+                    (job_id, user_id),
+                ).fetchone()
 
             if not row:
                 return web.json_response({"error": "Job not found in database"}, status=404)
@@ -108,11 +114,11 @@ async def batch_evaluate_handler(request: web.Request) -> web.Response:
                     """
                     SELECT stable_id, title, company, location, description, application_url AS apply_url, source_name AS provider
                     FROM jobs
-                    WHERE status = 'active'
+                    WHERE status = 'active' AND (owner_user_id IS NULL OR owner_user_id = ?)
                     ORDER BY id DESC
                     LIMIT ?
                     """,
-                    (limit,),
+                    (user_id, limit),
                 ).fetchall()
 
         for r in rows:

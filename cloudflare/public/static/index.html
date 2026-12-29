@@ -1,0 +1,1282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>AutoBot — Job Discovery &amp; Application Review</title>
+  <link rel="stylesheet" href="/static/app.css?v=8.0.0">
+  <link rel="stylesheet" href="/static/career-gps.css">
+  <meta name="description" content="Discover jobs, compare role requirements with your experience, and prepare applications for manual review in AutoBot.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#04100e">
+  <link rel="icon" href="/static/mark.svg">
+  <link rel="stylesheet" href="/static/summit.css">
+  <script type="importmap">
+    {"imports":{"three":"/static/vendor/three.module.js","three/addons/":"/static/vendor/addons/"}}
+  </script>
+  <link rel="stylesheet" href="/static/review.css?v=8.5.0">
+</head>
+<body>
+  <dialog id="auto-dialog" aria-labelledby="auto-title">
+    <form id="auto-form">
+      <h2 id="auto-title">Confirm automatic applications</h2>
+      <p class="panel-sub">AutoBot can send these details and your résumé to the selected employers. Additional questions or changes will pause the application for review.</p>
+      <dl id="auto-contact"></dl>
+      <ul id="auto-roles"></ul>
+      <label class="batch-confirm"><input type="checkbox" id="auto-confirm" required> I authorize these applications with the details above.</label>
+      <div class="auto-actions">
+        <button type="button" class="btn btn-ghost" id="auto-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="auto-submit">Authorize and queue</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="account-dialog" aria-labelledby="account-title">
+    <form id="account-form">
+      <h2 id="account-title">Your job search</h2>
+      <label>Email<input class="input" type="email" autocomplete="username" required id="account-email"></label>
+      <label>Password<input class="input" type="password" autocomplete="current-password" required id="account-password"></label>
+      <p role="alert" id="account-error"></p>
+      <button class="btn btn-primary" value="login">Sign in</button>
+      <button class="btn btn-ghost" value="register">Create account</button>
+    </form>
+  </dialog>
+  <div class="app-shell">
+
+    <!-- ══════════════════ Sidebar ══════════════════ -->
+    <aside class="sidebar" id="sidebar">
+      <button class="brand" id="home-link" aria-label="AutoBot home">
+        <img src="/static/mark.svg" width="38" height="38" alt="">AutoBot
+      </button>
+      <nav id="primary" class="nav" aria-label="Primary">
+        <p class="nav-group-label">Workflow</p>
+        <ul class="nav-list">
+          <li><button class="nav-item active" data-view="mission" id="nav-mission" aria-current="page">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+            <span>Overview</span>
+          </button></li>
+          <li><button class="nav-item" data-view="discovery" id="nav-discovery">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>Discover</span>
+          </button></li>
+          <li><button class="nav-item" data-view="matching" id="nav-matching">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg>
+            <span>Evaluate</span>
+          </button></li>
+          <li><button class="nav-item" data-view="packs" id="nav-packs">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>
+            <span>Prepare</span>
+          </button></li>
+          <li><button class="nav-item" data-view="apply-portals" id="nav-apply-portals">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+            <span>Opportunities</span>
+            <span class="nav-count" id="nav-count-portals" hidden>0</span>
+          </button></li>
+          <li><button class="nav-item" data-view="applications" id="nav-applications">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M21 12v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11"/></svg>
+            <span>Tracker</span>
+          </button></li>
+        </ul>
+
+        <p class="nav-group-label">Candidate</p>
+        <ul class="nav-list">
+          <li><button class="nav-item" data-view="profile" id="nav-profile" title="Profile" aria-label="Profile">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a7 7 0 0 1 14 0v1"/></svg>
+            <span>Profile</span>
+          </button></li>
+        </ul>
+
+        <p class="nav-group-label">System</p>
+        <ul class="nav-list">
+          <li><button class="nav-item" data-view="settings" id="nav-settings" title="Settings" aria-label="Settings">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/></svg>
+            <span>Settings</span>
+          </button></li>
+        </ul>
+      </nav>
+
+        <div class="topbar-actions">
+          <button class="btn btn-ghost" id="btn-stop-run" disabled title="Cancel the active search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+            <span>Stop</span>
+          </button>
+          <button class="btn btn-primary" id="btn-search-chrome" aria-label="Live search in Chrome" title="Run a live keyword search in Chrome">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>Live search</span>
+          </button>
+        </div>
+        <button class="icon-btn menu-btn" id="btn-menu" aria-expanded="false" aria-controls="primary" aria-label="Open navigation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+    </aside>
+
+    <button class="sidebar-scrim" id="sidebar-scrim" aria-label="Close menu" tabindex="-1"></button>
+
+    <!-- ══════════════════ Main ══════════════════ -->
+    <main class="main">
+      <h1 class="sr-only" id="page-title" tabindex="-1">Mission Control</h1>
+      <div class="view-scroll" id="view-scroll">
+
+        <!-- ════════════ Mission Control ════════════ -->
+        <section class="view active" id="view-mission" aria-labelledby="page-title">
+          <section class="summit" id="studio-world" aria-label="Career GPS" data-scene="0">
+            <canvas class="currents" aria-hidden="true"></canvas>
+            <div class="planetarium" aria-hidden="true">
+              <img class="dial-poster" src="/static/assets/compass/bearing-0.webp" alt="" />
+              <canvas class="flight" id="studio-canvas"></canvas>
+            </div>
+            <div class="ascent">
+              <p class="bearing"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="10"/><path d="m17 7-3 7-7 3 3-7Z" fill="currentColor"/></svg>Career GPS <i></i> by Crafture</p>
+              <h2><span>Your career,</span> <em>in motion.</em></h2>
+              <p class="lead">Discover jobs that fit your skills and prepare stronger applications. You decide when to submit.</p>
+              <div class="summit-actions">
+                <button class="go" id="gps-discover">Discover jobs <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+                <button class="tour-trigger">How it works</button>
+              </div>
+            </div>
+            <div class="basecamp">
+              <div class="stops" role="group" aria-label="Explore the steps">
+                <button data-scene="0" aria-pressed="true"><b>01</b>Discover</button>
+                <button data-scene="1" aria-pressed="false"><b>02</b>Evaluate</button>
+                <button data-scene="2" aria-pressed="false"><b>03</b>Prepare</button>
+              </div>
+              <button class="step-link"><span id="world-stage-title">01 &nbsp; Discover</span><span id="world-caption">Explore open roles.</span><span aria-hidden="true">↗</span></button>
+            </div>
+          </section>
+          <div class="workspace-divider"><h2>Your workspace</h2><button class="btn btn-ghost" id="studio-profile">My profile ↗</button></div>
+
+          <section class="panel" id="engine-control-bar" aria-label="Application engine overview">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Application engine</h2>
+                <p class="panel-sub" id="engine-mode-summary">Loading mode and live daily progress…</p>
+              </div>
+              <div class="head-actions">
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-toggle-onboarding">Setup guide</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-engine-mode-toggle">Switch to Automatic</button>
+                <button class="btn btn-primary btn-sm" type="button" id="btn-engine-pause-toggle">Pause</button>
+              </div>
+            </div>
+            <div class="metric-grid" id="engine-live-grid">
+              <div class="metric"><span class="metric-label">Confirmed today</span><span class="metric-value mono is-emerald" id="eng-confirmed">0 / 150</span><span class="metric-note">real employer receipts</span></div>
+              <div class="metric"><span class="metric-label">In progress</span><span class="metric-value mono" id="eng-in-progress">0</span><span class="metric-note">queued, filling, or verifying</span></div>
+              <div class="metric"><span class="metric-label">Needs answers</span><span class="metric-value mono is-violet" id="eng-needs-answers">0</span><span class="metric-note">unresolved questions</span></div>
+              <div class="metric"><span class="metric-label">Eligible remaining</span><span class="metric-value mono" id="eng-remaining-eligible">—</span><span class="metric-note">open verified forms</span></div>
+            </div>
+          </section>
+
+          <section class="panel" id="onboarding-panel" hidden aria-label="4-step setup">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Quick setup</h2>
+                <p class="panel-sub" id="onboarding-step-label">Step 1 of 4 · Upload your resume, verify facts, set essentials, and choose a mode.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="btn-close-onboarding">Hide</button>
+            </div>
+            <div class="onboarding-steps" id="onboarding-steps">
+              <div class="ob-step" data-ob="1">
+                <h3>1. Upload resume</h3>
+                <p class="field-hint" id="ob-resume-status">Upload a PDF or DOCX resume to extract verified facts automatically.</p>
+                <input type="file" id="ob-resume-input" accept=".pdf,.docx,.doc,.txt" class="input">
+              </div>
+              <div class="ob-step" data-ob="2">
+                <h3>2. Review extracted profile</h3>
+                <div class="form-grid" id="ob-profile-fields">
+                  <div class="field"><label class="field-label" for="ob-full-name">Full name</label><input class="input" id="ob-full-name"></div>
+                  <div class="field"><label class="field-label" for="ob-email">Email</label><input class="input" id="ob-email" type="email"></div>
+                  <div class="field"><label class="field-label" for="ob-phone">Phone</label><input class="input" id="ob-phone" type="tel"></div>
+                  <div class="field"><label class="field-label" for="ob-location">Current location</label><input class="input" id="ob-location" placeholder="City, State, Country"></div>
+                </div>
+              </div>
+              <div class="ob-step" data-ob="3">
+                <h3>3. Essential missing answers</h3>
+                <div class="form-grid" id="ob-missing-grid">
+                  <div class="field"><label class="field-label" for="ob-roles">Preferred roles</label><input class="input" id="ob-roles" placeholder="Software Engineer, Backend Intern"></div>
+                  <div class="field"><label class="field-label" for="ob-arrangement">Work arrangement</label><select class="select" id="ob-arrangement"><option value="any">Remote, hybrid or on-site</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option></select></div>
+                  <div class="field"><label class="field-label" for="ob-salary">Expected salary</label><input class="input" id="ob-salary" placeholder="e.g. 12 LPA"></div>
+                  <div class="field"><label class="field-label" for="ob-notice">Notice period</label><input class="input" id="ob-notice" placeholder="Immediate / 30 days"></div>
+                  <div class="field"><label class="field-label" for="ob-auth">Authorized to work</label><select class="select" id="ob-auth"><option value="">Ask me</option><option value="Yes">Yes</option><option value="No">No</option></select></div>
+                  <div class="field"><label class="field-label" for="ob-sponsor">Needs visa sponsorship</label><select class="select" id="ob-sponsor"><option value="">Ask me</option><option value="No">No</option><option value="Yes">Yes</option></select></div>
+                </div>
+              </div>
+              <div class="ob-step" data-ob="4">
+                <h3>4. Select application mode</h3>
+                <div class="form-grid">
+                  <div class="field">
+                    <label class="field-label" for="ob-mode">Application mode</label>
+                    <select class="select" id="ob-mode">
+                      <option value="manual">Manual review (approve every form)</option>
+                      <option value="automatic">Automatic (apply within authorized scope)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="ob-daily-limit">Daily limit (0–150)</label>
+                    <input class="input" id="ob-daily-limit" type="number" min="0" max="150" value="150">
+                  </div>
+                  <div class="field field-full">
+                    <label class="check"><input type="checkbox" id="ob-authorize"><span>I authorize AutoBot to act strictly within my selected preferences, verified profile/answers, active resume, and daily limit.</span></label>
+                  </div>
+                </div>
+                <button class="btn btn-primary" type="button" id="btn-complete-onboarding">Save setup &amp; apply settings</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="metric-grid" id="metric-grid">
+            <div class="metric">
+              <span class="metric-label">Tracked</span>
+              <span class="metric-value mono" id="metric-total">0</span>
+              <span class="metric-note">applications in your tracker</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Applied</span>
+              <span class="metric-value mono is-emerald" id="metric-applied">0</span>
+              <span class="metric-note">confirmed on the employer site</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Simulated</span>
+              <span class="metric-value mono is-violet" id="metric-dry-run">0</span>
+              <span class="metric-note">dry-run records, nothing submitted</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Skipped</span>
+              <span class="metric-value mono is-rose" id="metric-skipped">0</span>
+              <span class="metric-note">low fit or filtered out</span>
+            </div>
+          </div>
+
+          <div class="candidate-strip" id="candidate-strip">
+            <div class="candidate-id">
+              <span class="avatar" id="cand-avatar" aria-hidden="true">–</span>
+              <div class="candidate-lines">
+                <div class="candidate-name-row">
+                  <span class="candidate-name" id="cand-name">No profile yet</span>
+                  <span class="tag" id="cand-headline-tag" hidden></span>
+                  <span class="tag tag-quiet" id="cand-location-tag" hidden></span>
+                </div>
+                <div class="candidate-skills" id="cand-skills"></div>
+              </div>
+            </div>
+            <div class="candidate-meta">
+              <div class="meta-cell">
+                <span class="meta-label">Vector memory</span>
+                <span class="meta-val mono" id="meta-vector">—</span>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Fit cutoff</span>
+                <span class="meta-val mono" id="meta-cutoff">—</span>
+              </div>
+              <div class="meta-cell">
+                <span class="meta-label">Open portals</span>
+                <span class="meta-val mono" id="meta-portals">—</span>
+              </div>
+            </div>
+            <div class="candidate-actions">
+              <button class="btn btn-ghost btn-sm" id="btn-goto-profile">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 8 5-5 5 5"/><path d="M12 3v12"/></svg>
+                <span>Update resume</span>
+              </button>
+              <button class="btn btn-ghost btn-sm" id="btn-goto-discovery">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                <span>Run discovery</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title"><span title="LangGraph State Machine Pipeline">Search activity</span></h2>
+                <p class="panel-sub">Follow each search from discovery to draft. Submit manually on the employer’s site.</p>
+              </div>
+              <span class="status-pill" id="pipeline-status"><span class="status-dot" aria-hidden="true"></span><span id="pipeline-status-text">Idle</span></span>
+            </div>
+            <div class="system-info">
+              <div class="sidebar-foot">
+                <div class="conn-row">
+                  <span class="conn-dot" id="sse-dot" aria-hidden="true"></span>
+                  <span class="conn-text" id="sse-text">Telemetry connected</span>
+                </div>
+                <div class="conn-row">
+                  <span class="conn-dot conn-dot-idle" id="agent-dot" aria-hidden="true"></span>
+                  <span class="conn-text" id="agent-text">Agent idle</span>
+                </div>
+                <div class="conn-meta">
+                  <span id="llm-provider-badge" class="tag tag-mono">LLM</span>
+                  <span id="engine-badge" class="tag tag-mono">chromium</span>
+                </div>
+              </div>
+                <div class="browser-health-badge" id="browser-health-pill" title="Browser engine status">
+                  <span class="browser-pulse-dot" id="browser-pulse-indicator" aria-hidden="true"></span>
+                  <span id="browser-engine-text">Chromium</span>
+                  <span class="sep" aria-hidden="true">·</span>
+                  <span id="browser-proc-status" class="mono">ready</span>
+                  <span class="sep" aria-hidden="true">·</span>
+                  <span id="browser-fallback-badge" class="badge-fallback-ok">fallback standby</span>
+                </div>
+            </div>
+            <div class="pipeline" id="pipeline">
+              <div class="pnode" data-node="search"><span class="pnode-idx mono">01</span><span class="pnode-name">Search</span><span class="pnode-meta">live Chrome</span></div>
+              <span class="pnode-link" aria-hidden="true"></span>
+              <div class="pnode" data-node="filter"><span class="pnode-idx mono">02</span><span class="pnode-name">Filter</span><span class="pnode-meta">dedupe &amp; seniority</span></div>
+              <span class="pnode-link" aria-hidden="true"></span>
+              <div class="pnode" data-node="evaluate"><span class="pnode-idx mono">03</span><span class="pnode-name">Evaluate</span><span class="pnode-meta">deterministic fit</span></div>
+              <span class="pnode-link" aria-hidden="true"></span>
+              <div class="pnode" data-node="apply"><span class="pnode-idx mono">04</span><span class="pnode-name">Draft</span><span class="pnode-meta">prepare pack</span></div>
+              <span class="pnode-link" aria-hidden="true"></span>
+              <div class="pnode" data-node="record"><span class="pnode-idx mono">05</span><span class="pnode-name">Record</span><span class="pnode-meta">audit log</span></div>
+              <span class="pnode-link" aria-hidden="true"></span>
+              <div class="pnode" data-node="advance"><span class="pnode-idx mono">06</span><span class="pnode-name">Advance</span><span class="pnode-meta">next cycle</span></div>
+            </div>
+          </div>
+
+          <div class="split">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title">Top matches</h2>
+                  <p class="panel-sub">Highest-fit open portals. Open the form, review, and submit yourself.</p>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="btn-mission-all-portals">View all</button>
+              </div>
+              <div class="featured-list" id="mission-featured">
+                <div class="empty-state"><span class="spinner" aria-hidden="true"></span>Loading matches…</div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title">Activity log</h2>
+                  <p class="panel-sub">Updates from AutoBot as they happen.</p>
+                </div>
+                <div class="term-controls">
+                  <div class="seg" id="log-filter-seg" role="group" aria-label="Filter logs">
+                    <button class="seg-btn active" data-filter="all">All</button>
+                    <button class="seg-btn" data-filter="info">Info</button>
+                    <button class="seg-btn" data-filter="success">Ok</button>
+                    <button class="seg-btn" data-filter="warning">Warn</button>
+                    <button class="seg-btn" data-filter="error">Error</button>
+                  </div>
+                  <button class="btn btn-ghost btn-xs" id="btn-copy-logs">Copy</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-autoscroll">Auto: on</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-clear-logs">Clear</button>
+                </div>
+              </div>
+              <div class="terminal" id="terminal-feed" tabindex="0" aria-label="Telemetry log feed" aria-live="polite">
+                <div class="log-line" data-level="info"><span class="log-time mono">[--:--:--]</span><span class="log-tag tag-info">SYS</span><span class="log-msg">AutoBot online. Discovery, matching, and draft review are ready.</span></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Job Discovery ════════════ -->
+        <section class="view" id="view-discovery">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Job search</h2>
+                <p class="panel-sub">Search configured ATS boards and LinkedIn for vacancies that match your resume. Nothing is submitted automatically.</p>
+              </div>
+              <button class="btn btn-primary" id="btn-trigger-discovery">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/></svg>
+                <span>Run discovery</span>
+              </button>
+            </div>
+
+            <div class="discovery-cols">
+              <div class="subpanel">
+                <div class="subpanel-head"><h3 class="subpanel-title">Import a posting</h3></div>
+                <form class="form-grid" id="import-form" autocomplete="off" novalidate>
+                  <div class="form-error-banner field-full" id="import-form-error" role="alert" tabindex="-1" hidden></div>
+                  <div class="field field-full">
+                    <label class="field-label" for="import-job-title">Job title <span class="field-hint">required</span></label>
+                    <input class="input" type="text" id="import-job-title" placeholder="e.g. Backend Engineer" required>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="import-job-company">Company <span class="field-hint">required</span></label>
+                    <input class="input" type="text" id="import-job-company" placeholder="e.g. Acme" required>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="import-job-location">Location</label>
+                    <input class="input" type="text" id="import-job-location" placeholder="e.g. Remote / India">
+                  </div>
+                  <div class="field field-full">
+                    <label class="field-label" for="import-job-url">Posting / application URL</label>
+                    <input class="input" type="url" id="import-job-url" placeholder="https://linkedin.com/jobs/view/… or company ATS link">
+                  </div>
+                  <div class="field field-full">
+                    <label class="field-label" for="import-job-desc">Job description <span class="field-hint">required</span></label>
+                    <textarea class="input" id="import-job-desc" rows="4" placeholder="Paste the full description…" required></textarea>
+                  </div>
+                  <div class="field field-full">
+                    <button class="btn btn-secondary" type="submit" id="btn-submit-import">Import job</button>
+                  </div>
+                </form>
+              </div>
+
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <h3 class="subpanel-title">Discovered jobs</h3>
+                  <span class="count-pill mono" id="discovery-job-count">0 jobs</span>
+                </div>
+                <div class="filter-bar">
+                  <input class="input input-sm" type="search" aria-label="Search by title or company" id="discovery-filter-search" placeholder="Search title or company…">
+                  <select class="select select-sm" id="discovery-filter-status" aria-label="Job status">
+                    <option value="active">Active</option>
+                    <option value="expired">Expired</option>
+                    <option value="all">All statuses</option>
+                  </select>
+                  <select class="select select-sm" id="discovery-filter-score" aria-label="Minimum match score">
+                    <option value="">All scores</option>
+                    <option value="0.75">Fit ≥ 75%</option>
+                    <option value="0.60">Fit ≥ 60%</option>
+                  </select>
+                  <select class="select select-sm" id="discovery-filter-type" aria-label="Employment type">
+                    <option value="">All types</option>
+                    <option value="full-time">Full-time</option>
+                    <option value="internship">Internship</option>
+                    <option value="contract">Contract</option>
+                    <option value="part-time">Part-time</option>
+                  </select>
+                  <select class="select select-sm" id="discovery-filter-workplace" aria-label="Work arrangement">
+                    <option value="">All workplaces</option>
+                    <option value="remote">Remote</option>
+                    <option value="hybrid">Hybrid</option>
+                    <option value="on-site">On-site</option>
+                  </select>
+                </div>
+                <div class="job-list" id="discovery-jobs-container">
+                  <div class="empty-state empty-state-sm">No jobs loaded. Run discovery or import a posting.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-head">
+                <div>
+                  <h3 class="subpanel-title">Verified openings</h3>
+                  <p class="panel-sub">Default: verified official ATS jobs posted within the last 7 days (jobs &gt;30 days hidden unless Archive/All selected).</p>
+                </div>
+                <span class="count-pill mono" id="canonical-total-pill">0 verified</span>
+              </div>
+              <div class="filter-bar" id="canonical-freshness-chips">
+                <button class="chip" type="button" data-freshness="1h">1h Posted</button>
+                <button class="chip" type="button" data-freshness="appeared_1h">1h Appeared</button>
+                <button class="chip" type="button" data-freshness="appeared_24h">24h Appeared</button>
+                <button class="chip" type="button" data-freshness="6h">6h</button>
+                <button class="chip" type="button" data-freshness="24h">24h</button>
+                <button class="chip" type="button" data-freshness="3d">3d</button>
+                <button class="chip is-active" type="button" data-freshness="7d">7d (Default)</button>
+                <button class="chip" type="button" data-freshness="14d">14d</button>
+                <button class="chip" type="button" data-freshness="30d">30d</button>
+                <button class="chip" type="button" data-freshness="date_only">Date only</button>
+                <button class="chip" type="button" data-freshness="unknown">Unknown date</button>
+                <button class="chip" type="button" data-freshness="older">&gt;30d archive</button>
+                <button class="chip" type="button" data-freshness="all">All</button>
+              </div>
+              <div class="filter-bar">
+                <input class="input input-sm" type="search" id="canon-filter-search" aria-label="Search verified jobs" placeholder="Search role, company, location…">
+                <select class="select select-sm" id="canon-filter-country" aria-label="Country">
+                  <option value="">All countries</option>
+                  <option value="United States">United States</option>
+                  <option value="United Kingdom">United Kingdom</option>
+                  <option value="Canada">Canada</option>
+                  <option value="Germany">Germany</option>
+                  <option value="France">France</option>
+                  <option value="Japan">Japan</option>
+                  <option value="Singapore">Singapore</option>
+                  <option value="Australia">Australia</option>
+                  <option value="UAE">UAE</option>
+                  <option value="India">India</option>
+                  <option value="Worldwide">Worldwide remote</option>
+                </select>
+                <select class="select select-sm" id="canon-filter-visa" aria-label="Visa sponsorship">
+                  <option value="">Visa: Any</option>
+                  <option value="available">Visa sponsorship available</option>
+                  <option value="unknown">Visa unknown</option>
+                  <option value="unavailable">No sponsorship</option>
+                </select>
+                <select class="select select-sm" id="canon-filter-intl" aria-label="International eligibility">
+                  <option value="">International: Any</option>
+                  <option value="yes">International applicants accepted</option>
+                  <option value="unknown">Eligibility unknown</option>
+                  <option value="no">Local work auth / restricted</option>
+                </select>
+                <select class="select select-sm" id="canon-filter-provider" aria-label="Job provider">
+                  <option value="">All ATS providers</option>
+                  <option value="greenhouse">Greenhouse</option>
+                  <option value="lever">Lever</option>
+                  <option value="ashby">Ashby</option>
+                  <option value="workable">Workable</option>
+                  <option value="smartrecruiters">SmartRecruiters</option>
+                  <option value="recruitee">Recruitee</option>
+                  <option value="personio">Personio</option>
+                  <option value="pinpoint">Pinpoint</option>
+                  <option value="bamboohr">BambooHR</option>
+                  <option value="teamtailor">Teamtailor</option>
+                  <option value="breezy">Breezy HR</option>
+                  <option value="rippling">Rippling</option>
+                  <option value="workday">Workday</option>
+                  <option value="oracle_recruiting">Oracle Recruiting</option>
+                  <option value="adp_recruiting">ADP Recruiting</option>
+                  <option value="ukg">UKG</option>
+                  <option value="sap_successfactors">SAP SuccessFactors</option>
+                  <option value="taleo">Taleo</option>
+                  <option value="dayforce">Dayforce</option>
+                  <option value="zoho_recruit">Zoho Recruit</option>
+                  <option value="icims">iCIMS</option>
+                  <option value="jobvite">Jobvite</option>
+                  <option value="jazzhr">JazzHR</option>
+                  <option value="paylocity">Paylocity</option>
+                  <option value="jobaps">JobAps</option>
+                  <option value="peopleforce">PeopleForce</option>
+                  <option value="softgarden">Softgarden</option>
+                  <option value="jibe">Jibe</option>
+                  <option value="avature">Avature</option>
+                  <option value="trakstar">Trakstar Hire</option>
+                  <option value="join">JOIN</option>
+                  <option value="manatal">Manatal</option>
+                  <option value="eightfold">Eightfold AI</option>
+                  <option value="freshteam">Freshteam</option>
+                  <option value="jobtech_se">Sweden JobTech</option>
+                  <option value="custom_website">Custom Websites</option>
+                </select>
+              </div>
+              <div class="job-list" id="canonical-live-feed">
+                <div class="empty-state empty-state-sm">Loading verified fresh jobs…</div>
+              </div>
+              <div class="subpanel-head">
+                <span class="count-pill mono" id="canonical-page-info">Page 1</span>
+                <div class="toolbar-actions">
+                  <button class="btn btn-ghost btn-xs" type="button" id="btn-canon-prev">Previous</button>
+                  <button class="btn btn-ghost btn-xs" type="button" id="btn-canon-next">Next</button>
+                </div>
+              </div>
+            </div>
+
+            <details class="source-details">
+              <summary>Sources, keywords and search coverage</summary>
+            <div class="subpanel">
+              <div class="subpanel-head">
+                <h3 class="subpanel-title">Source health</h3>
+                <button class="btn btn-ghost btn-xs" id="btn-refresh-sources">Refresh</button>
+              </div>
+              <div class="source-grid" id="sources-health-container">
+                <div class="empty-state empty-state-sm">Loading source status…</div>
+              </div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-head">
+                <h3 class="subpanel-title">Keyword expansion</h3>
+                <button class="btn btn-ghost btn-xs" id="btn-load-personalized">Find strong matches</button>
+              </div>
+              <div id="keyword-expansion-container" class="kw-box">
+                <div class="empty-state empty-state-sm">Loading candidate keyword expansion…</div>
+              </div>
+            </div>
+
+            <div class="subpanel">
+              <div class="subpanel-head">
+                <h3 class="subpanel-title">Canonical ATS &amp; source manifest</h3>
+                <div class="toolbar-actions">
+                  <span class="badge badge-slate" id="scheduler-status-badge">Scheduler: idle</span>
+                  <button class="btn btn-ghost btn-xs" id="btn-scheduler-pause">Pause</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-scheduler-resume">Resume</button>
+                  <button class="btn btn-ghost btn-xs" id="btn-refresh-manifest">Refresh manifest</button>
+                </div>
+              </div>
+              <div class="stat-row" id="canonical-stats-row">
+                <div class="stat"><span class="stat-label">Verified jobs</span><span class="stat-value mono is-emerald" id="stat-canonical-verified">0</span><span class="stat-note" id="stat-canonical-forms-note">0 verified forms</span></div>
+                <div class="stat"><span class="stat-label">Fresh (&lt;24h / &lt;7d)</span><span class="stat-value mono is-cyan" id="stat-fresh-7d">0</span><span class="stat-note" id="stat-fresh-breakdown">0 &lt;1h · 0 &lt;24h</span></div>
+                <div class="stat"><span class="stat-label">Unique companies</span><span class="stat-value mono" id="stat-canonical-companies">0</span><span class="stat-note" id="stat-intl-note">0 visa · 0 intl eligible</span></div>
+                <div class="stat"><span class="stat-label">Unique ATS boards</span><span class="stat-value mono" id="stat-canonical-boards">0</span><span class="stat-note" id="stat-canonical-auth-note">0 auth-required</span></div>
+                <div class="stat"><span class="stat-label">Duplicates prevented</span><span class="stat-value mono" id="stat-canonical-dups">0</span><span class="stat-note" id="stat-canonical-closed-note">0 unresolved · 0 expired</span></div>
+              </div>
+              <div class="source-grid" id="manifest-sources-container">
+                <div class="empty-state empty-state-sm">Loading discovery manifest…</div>
+              </div>
+            </div>
+
+            </details>
+
+            <div class="two-col">
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <h3 class="subpanel-title">External API credentials &amp; free quotas</h3>
+                  <button class="btn btn-ghost btn-xs" type="button" id="btn-refresh-creds">Refresh keys</button>
+                </div>
+                <p class="panel-sub">Keys are stored locally with mode <code>0600</code> and never exposed in browser storage, responses, or logs. Paid spending is $0 by default.</p>
+                <div class="source-grid" id="api-credentials-container">
+                  <div class="empty-state empty-state-sm">Loading external API providers…</div>
+                </div>
+              </div>
+
+              <div class="subpanel">
+                <div class="subpanel-head">
+                  <h3 class="subpanel-title">Fresh job alerts &amp; notifications</h3>
+                  <button class="btn btn-ghost btn-xs" type="button" id="btn-evaluate-alerts">Check new matches</button>
+                </div>
+                <form class="form-grid" id="job-alert-form">
+                  <div class="field">
+                    <label class="field-label" for="alert-keywords">Keywords</label>
+                    <input class="input input-sm" type="text" id="alert-keywords" placeholder="python, backend, ml">
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="alert-country">Country</label>
+                    <input class="input input-sm" type="text" id="alert-country" placeholder="Germany / Worldwide">
+                  </div>
+                  <div class="field">
+                    <button class="btn btn-secondary btn-xs" type="submit" id="btn-create-alert">Create alert</button>
+                  </div>
+                </form>
+                <div class="job-list" id="alert-notifications-container">
+                  <div class="empty-state empty-state-sm">No job alerts triggered yet.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Fit & Eligibility ════════════ -->
+        <section class="view" id="view-matching">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Fit &amp; eligibility</h2>
+                <p class="panel-sub">Computed in Python from your resume: required skills 35%, responsibilities 25%, target role 15%, experience &amp; education 15%, preferred skills 10%. No model guessing.</p>
+              </div>
+            </div>
+            <div class="eval-card" id="matching-evaluation-card">
+              <div class="empty-state journey-empty"><div class="journey-empty-orbit" aria-hidden="true"><span>✳</span></div><span class="journey-empty-label">YOUR NEXT MOVE / 02</span><strong>Every good match starts somewhere.</strong><p>Choose an opportunity in Discover to see the evidence behind its fit.</p><button class="btn btn-primary btn-sm" id="matching-start-discovery" type="button">Explore roles <span aria-hidden="true">↗</span></button></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Application Packs ════════════ -->
+        <section class="view" id="view-packs">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Application materials</h2>
+                <p class="panel-sub">Tailored drafts for your review. You approve the pack, then submit on the employer's site yourself.</p>
+              </div>
+            </div>
+            <div class="pack-card" id="application-pack-container">
+              <div class="empty-state journey-empty"><div class="journey-empty-orbit" aria-hidden="true"><span>◇</span></div><span class="journey-empty-label">YOUR NEXT MOVE / 03</span><strong>Make the right role yours.</strong><p>Review a role's fit, then prepare application materials in your voice.</p><button class="btn btn-primary btn-sm" id="packs-start-discovery" type="button">Find a role <span aria-hidden="true">↗</span></button></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Apply Portals ════════════ -->
+        <section class="view" id="view-apply-portals">
+          <section class="panel" id="mailbox-panel" hidden aria-labelledby="mailbox-title">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title" id="mailbox-title">Verification emails</h2>
+                <p class="panel-sub" id="mailbox-info">Open your inbox and complete verification on the employer site.</p>
+              </div>
+              <div class="mail-actions">
+                <a class="btn btn-ghost btn-sm" href="https://mail.google.com/" target="_blank" rel="noopener noreferrer">Open Gmail</a>
+                <button class="btn btn-primary btn-sm" id="mail-connect" hidden>Connect Gmail</button>
+                <button class="btn btn-primary btn-sm" id="mail-check" hidden>Check recent mail</button>
+                <button class="btn btn-ghost btn-sm" id="mail-disconnect" hidden>Disconnect</button>
+              </div>
+            </div>
+            <p id="mail-result" role="status"></p>
+          </section>
+          <section class="panel" id="review-queue" hidden>
+            <div class="panel-head">
+              <div><h2 class="panel-title">Application queue</h2>
+                <p class="panel-sub">Open each role to review the answers. Only confirmed applications will be sent.</p></div>
+              <button class="btn btn-ghost btn-sm" id="refresh-reviews">Refresh queue</button>
+            </div>
+            <div class="daily-progress">
+              <label for="daily-meter" id="daily-summary"></label>
+              <progress id="daily-meter" value="0" max="150"></progress>
+              <span id="daily-detail" role="status"></span>
+            </div>
+            <div class="queue-tools">
+              <strong id="queue-mode"></strong>
+              <button class="btn btn-ghost btn-sm" id="review-pause">Pause queue</button>
+            </div>
+            <details class="queue-group"><summary>Outcomes and daily capacity</summary><div id="queue-metrics"></div>
+              <button type="button" id="measure-supply" class="btn btn-ghost btn-sm">Count matching jobs and recent board activity</button>
+              <p role="status" id="queue-supply"></p></details>
+            <section class="attention-box" id="attention-box" hidden aria-label="Needs your attention">
+              <div class="panel-head">
+                <div>
+                  <h3 class="panel-title">Needs your attention</h3>
+                  <p class="panel-sub">Answer each question once and choose how AutoBot should reuse it. Affected jobs resume automatically when in Automatic mode.</p>
+                </div>
+              </div>
+              <div id="attention-items"></div>
+            </section>
+            <details class="queue-group"><summary>Shared questions across your roles</summary>
+              <p>Preview the affected roles before updating drafts. Each role needs separate approval.</p>
+              <div id="question-groups"></div>
+            </details>
+            <div class="queue-tools">
+              <button class="btn btn-ghost btn-sm" id="reviews-back">Previous page</button>
+              <span id="reviews-page"></span>
+              <button class="btn btn-ghost btn-sm" id="reviews-next">Next page</button>
+            </div>
+            <div id="review-rows"></div>
+            <button id="send-reviewed" class="btn btn-primary" hidden>Submit confirmed applications</button>
+          </section>
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Saved opportunities</h2>
+                <p class="panel-sub">Review matching roles or open the employer’s form. Sign-in and verification steps may need your attention.</p>
+              </div>
+              <div class="head-actions">
+                <button class="btn btn-danger-ghost btn-sm" id="btn-delete-all-portals" title="Delete every scraped opportunity">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  <span>Delete all</span>
+                </button>
+                <button class="btn btn-ghost btn-sm" id="btn-refresh-portals">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/></svg>
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="stat-row">
+              <div class="stat"><span class="stat-label">Total opportunities</span><span class="stat-value mono" id="stat-apply-total">0</span><span class="stat-note">all active &amp; discovered</span></div>
+              <div class="stat"><span class="stat-label">Direct ATS portals</span><span class="stat-value mono is-emerald" id="stat-apply-external">0</span><span class="stat-note">Greenhouse, Ashby, Lever, Workday</span></div>
+              <div class="stat"><span class="stat-label">LinkedIn Easy Apply</span><span class="stat-value mono is-violet" id="stat-apply-linkedin-easy">0</span><span class="stat-note">in-app forms</span></div>
+              <div class="stat"><span class="stat-label">LinkedIn external</span><span class="stat-value mono is-cyan" id="stat-apply-linkedin-ext">0</span><span class="stat-note">offsite company forms</span></div>
+            </div>
+
+            <p id="pipeline-note" role="status"></p>
+            <div class="portal-toolbar">
+              <div class="tabs" id="portal-tabs" role="tablist">
+                <button class="tab active" data-category="all" role="tab">All <span class="tab-count mono" id="cnt-tab-all">0</span></button>
+                <button class="tab" data-category="external" role="tab">Direct ATS <span class="tab-count mono" id="cnt-tab-external">0</span></button>
+                <button class="tab" data-category="linkedin_easy" role="tab">Easy Apply <span class="tab-count mono" id="cnt-tab-linkedin-easy">0</span></button>
+                <button class="tab" data-category="linkedin_external" role="tab">LinkedIn external <span class="tab-count mono" id="cnt-tab-linkedin-ext">0</span></button>
+                <span class="pill-slot" id="portal-dynamic-platform-pills"></span>
+              </div>
+              <div class="toolbar-right">
+                <div class="seg" id="portal-view-toggle" role="group" aria-label="View mode">
+                  <button class="seg-btn active" data-mode="grid" title="Card grid">Grid</button>
+                  <button class="seg-btn" data-mode="grouped" title="Group by platform">Grouped</button>
+                </div>
+                <label class="inline-field">
+                  <span class="inline-label">Platform</span>
+                  <select class="select select-sm" id="portal-platform-select"><option value="all">All platforms</option></select>
+                </label>
+                <label class="inline-field">
+                  <span class="inline-label">Fit ≥ <span class="mono" id="portal-threshold-val">60%</span></span>
+                  <input type="range" class="range" id="portal-threshold-slider" min="0" max="100" value="60">
+                </label>
+                <div class="search-wrap">
+                  <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input class="input input-sm has-icon" type="search" id="portals-search-input" aria-label="Search opportunities" placeholder="Search role, company, tech…">
+                </div>
+              </div>
+            </div>
+
+            <div class="batch-bar" id="portals-batch-bar">
+              <label class="check">
+                <input type="checkbox" id="portals-select-all-checkbox">
+                <span>Select all</span>
+              </label>
+              <span class="count-pill mono" id="portals-selected-counter">0 selected</span>
+              <button class="btn btn-ghost btn-xs" id="select-eligible" hidden>Select top matches on this page</button>
+              <button class="btn btn-primary btn-xs" id="auto-selected" hidden>Auto-apply selected</button>
+              <button class="btn btn-ghost btn-xs" id="inspect-selected" hidden>Review selected forms</button>
+              <button class="btn btn-ghost btn-xs" id="btn-clear-selection" hidden>Clear</button>
+              <button class="btn btn-danger-ghost btn-xs" id="btn-delete-selected" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                <span>Delete selected (<span id="btn-delete-selected-count">0</span>)</span>
+              </button>
+            </div>
+
+            <div class="portal-grid" id="portals-cards-grid">
+              <div class="empty-state empty-state-wide"><span class="spinner" aria-hidden="true"></span>Loading portals…</div>
+            </div>
+            <div id="portal-pages" hidden>
+              <button class="btn btn-ghost btn-sm" id="portal-prev">Previous</button>
+              <span id="portal-page" aria-live="polite"></span>
+              <button class="btn btn-ghost btn-sm" id="portal-next">Next</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Applications Tracker ════════════ -->
+        <section class="view" id="view-applications">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Applications tracker</h2>
+                <p class="panel-sub">Every application AutoBot has prepared or you have confirmed. Update statuses as you hear back.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-refresh-jobs">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-9-9"/><path d="M21 3v6h-6"/></svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div class="filter-bar">
+              <input class="input input-sm" type="search" id="table-search" aria-label="Search applications" placeholder="Search role or company…" style="max-width:320px">
+              <select class="select select-sm" id="status-filter" aria-label="Application status">
+                <option value="">All statuses</option>
+                <option value="discovered">Discovered</option>
+                <option value="evaluated">Evaluated</option>
+                <option value="prepared">Prepared</option>
+                <option value="submitted">Submitted</option>
+                <option value="interview">Interview</option>
+                <option value="offer">Offer</option>
+                <option value="rejected">Rejected</option>
+                <option value="applied">Applied</option>
+                <option value="dry_run">Dry run</option>
+                <option value="skipped">Skipped</option>
+                <option value="failed">Failed</option>
+              </select>
+            </div>
+
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>ID</th><th>Role</th><th>Company</th><th>Location</th><th>Method</th><th>Fit</th><th>Status</th><th>When</th><th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="jobs-table-body">
+                  <tr><td colspan="9" class="table-empty">No applications recorded yet. Discover and prepare a job to start tracking.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="pager">
+              <span class="mono" id="pagination-info">Showing 0 of 0</span>
+              <div class="pager-btns">
+                <button class="btn btn-ghost btn-xs" id="btn-prev-page" disabled>Previous</button>
+                <button class="btn btn-ghost btn-xs" id="btn-next-page" disabled>Next</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Profile & Vector Memory ════════════ -->
+        <section class="view" id="view-profile">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Resume</h2>
+                <p class="panel-sub">Upload a resume to build vector memory. AutoBot also works from your profile answers alone.</p>
+              </div>
+              <span class="badge" id="profile-status-badge">—</span>
+            </div>
+            <div class="dropzone" id="resume-dropzone" tabindex="0" role="button">
+              <input type="file" id="resume-file-input" accept=".pdf,.docx,.doc,.txt" hidden>
+              <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+              <p class="dropzone-title">Drop your resume here, or <span class="link">browse files</span></p>
+              <p class="dropzone-sub">PDF, DOCX, DOC or TXT up to 15 MB. Parsed into semantic sections and vector memory.</p>
+              <div class="upload-progress" id="upload-progress-box" hidden>
+                <div class="upload-progress-row"><span id="upload-status-label">Uploading…</span><span class="mono" id="upload-pct-label">0%</span></div>
+                <div class="progress-track"><div class="progress-fill" id="upload-progress-fill"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><div><h2 class="panel-title">Resume processing</h2></div></div>
+            <div class="telemetry-grid">
+              <div><span class="meta-label">Source document</span><div class="mono mono-cyan break" id="profile-resume-path">—</div></div>
+              <div><span class="meta-label">Extracted chunks</span><div class="metric-value mono" id="profile-total-chunks">0</div></div>
+              <div><span class="meta-label">Vector storage</span><div class="mono mono-dim break" id="profile-vector-info">Qdrant · candidate_profile</div></div>
+            </div>
+          </div>
+
+          <div id="profile-sections-container"></div>
+
+          <div class="panel" id="profile-facts-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Extracted facts &amp; provenance</h2>
+                <p class="panel-sub">Every extracted fact keeps its source, resume version, and supporting text. Nothing is fabricated.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="btn-refresh-facts">Refresh facts</button>
+            </div>
+            <div id="profile-facts-list" class="qa-list"><div class="empty-state empty-state-sm">Upload a resume to inspect extracted facts.</div></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Candidate details</h2>
+                <p class="panel-sub">Correct anything the parser extracted. These answers pre-fill application forms.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-save-cand-profile">Save details</button>
+            </div>
+            <div class="inline-notice" id="profile-completeness-banner" role="status" hidden></div>
+            <div class="form-grid">
+              <div class="field"><label class="field-label" for="cand-full-name">Full name</label><input class="input" type="text" id="cand-full-name" placeholder="Your name"></div>
+              <div class="field"><label class="field-label" for="cand-email">Email</label><input class="input" type="email" id="cand-email" placeholder="you@example.com"></div>
+              <div class="field"><label class="field-label" for="cand-phone">Phone</label><input class="input" type="tel" id="cand-phone" placeholder="+91 …"></div>
+              <div class="field"><label class="field-label" for="cand-location">Location</label><input class="input" type="text" id="cand-location" placeholder="City, Country"></div>
+              <div class="field field-full"><label class="field-label" for="cand-headline">Headline</label><input class="input" type="text" id="cand-headline" placeholder="e.g. AI Executive Intern"></div>
+              <div class="field field-full"><label class="field-label" for="cand-tech-skills">Technical skills <span class="field-hint">comma separated</span></label><input class="input" type="text" id="cand-tech-skills" placeholder="Python, FastAPI, LangGraph…"></div>
+              <div class="field field-full"><label class="field-label" for="cand-achievements">Achievements <span class="field-hint">one per line</span></label><textarea class="input" id="cand-achievements" rows="3" placeholder="One achievement per line…"></textarea></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Search preferences</h2>
+                <p class="panel-sub">What AutoBot looks for when it discovers and ranks jobs.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btn-save-preferences">Save preferences</button>
+            </div>
+            <div class="form-grid">
+              <div class="field field-full"><label class="field-label" for="pref-target-roles">Target roles <span class="field-hint">comma separated</span></label><input class="input" type="text" id="pref-target-roles" placeholder="Python Developer, Backend Engineer…"></div>
+              <div class="field">
+                <label class="field-label" for="pref-emp-type">Employment type</label>
+                <select class="select" id="pref-emp-type"><option value="full-time">Full-time</option><option value="internship">Internship</option><option value="both">Full-time &amp; internship</option></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="pref-experience-level">Experience level</label>
+                <select class="select" id="pref-experience-level"><option value="entry">Entry</option><option value="mid">Mid</option><option value="mid-senior">Mid-senior</option><option value="senior">Senior</option></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="pref-work-arrangement">Work arrangement</label>
+                <select class="select" id="pref-work-arrangement"><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option><option value="any">Remote, hybrid or on-site</option></select>
+              </div>
+              <div class="field"><label class="field-label" for="pref-min-salary">Minimum salary</label><input class="input" type="number" id="pref-min-salary" min="0" placeholder="0"></div>
+              <div class="field field-full"><label class="field-label" for="pref-eligible-countries">Eligible countries <span class="field-hint">comma separated</span></label><input class="input" type="text" id="pref-eligible-countries" placeholder="India, Remote…"></div>
+              <div class="field"><label class="field-label" for="pref-min-fit">Minimum fit threshold <span class="field-hint">%</span></label><input class="input" type="number" id="pref-min-fit" min="0" max="100" value="60"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ════════════ Agent Parameters ════════════ -->
+        <section class="view" id="view-settings">
+          <button type="button" class="btn btn-ghost" id="account-logout" hidden>Sign out</button>
+          <div class="panel" id="mode-settings-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Application mode &amp; authorization</h2>
+                <p class="panel-sub" id="mode-settings-status">Choose Manual review or Automatic within your verified scope.</p>
+              </div>
+              <div class="head-actions">
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-revoke-mode">Revoke authorization</button>
+                <button class="btn btn-primary btn-sm" type="button" id="btn-save-mode">Save mode</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="set-app-mode">Persistent mode</label>
+                <select class="select" id="set-app-mode">
+                  <option value="manual">Manual review</option>
+                  <option value="automatic">Automatic</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-daily-limit">Daily application limit (0–150)</label>
+                <input class="input" type="number" id="set-daily-limit" min="0" max="150" value="150">
+              </div>
+              <div class="field field-full">
+                <label class="check"><input type="checkbox" id="set-authorize-auto"><span>Authorize automatic inspection and submission for eligible roles covered by my verified answers</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" id="saved-answers-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Remembered &amp; always-ask answers</h2>
+                <p class="panel-sub">Edit, switch reuse policy, or delete stored screening answers. Changes invalidate affected pending approvals.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="btn-refresh-saved-answers">Refresh</button>
+            </div>
+            <div id="saved-answers-list" class="qa-list"><div class="empty-state empty-state-sm">No saved screening answers yet.</div></div>
+          </div>
+
+          <form class="panel" id="settings-form" autocomplete="off">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Search &amp; evaluation parameters</h2>
+                <p class="panel-sub" id="settings-scope">Save your search preferences and screening answers.</p>
+              </div>
+              <button class="btn btn-primary" type="button" id="btn-save-settings">Save configuration</button>
+            </div>
+            <div class="form-error-banner" id="settings-load-error" role="alert" hidden></div>
+            <div class="form-grid">
+              <div class="field field-full"><label class="field-label" for="cfg-keywords">Search keywords <span class="field-hint">comma separated</span></label><input class="input" type="text" id="cfg-keywords" placeholder="Python Developer, Backend Engineer"></div>
+              <div class="field"><label class="field-label" for="cfg-location">Target location</label><input class="input" type="text" id="cfg-location" placeholder="India / Remote"></div>
+              <div class="field"><label class="field-label" for="cfg-max-apps">Max applications per run</label><input class="input" type="number" id="cfg-max-apps" min="1" max="100" value="10"></div>
+              <div class="field field-full">
+                <label class="field-label" for="cfg-min-score">Minimum match score <span class="mono" id="cfg-score-display">0.70</span></label>
+                <input type="range" class="range" id="cfg-min-score" min="0" max="1" step="0.05" value="0.70">
+              </div>
+              <div class="field" data-personal-screening><label class="field-label" for="cfg-current-salary">Current salary (annual)</label><input class="input" id="cfg-current-salary" maxlength="100" placeholder="Include currency or LPA"></div>
+              <div class="field"><label class="field-label" for="cfg-exp-salary">Expected salary</label><input class="input" type="text" id="cfg-exp-salary" placeholder="15 LPA"></div>
+              <div class="field"><label class="field-label" for="cfg-years-exp">Years of experience</label><input class="input" type="number" id="cfg-years-exp" min="0" max="40" value="2"></div>
+              <div class="field"><label class="field-label" for="cfg-work-auth">Work authorization</label><input class="input" type="text" id="cfg-work-auth" placeholder="Yes"></div>
+              <div class="field">
+                <label class="field-label" for="cfg-sponsorship">Require sponsorship</label>
+                <select class="select" id="cfg-sponsorship"><option value="">Unspecified</option><option value="false">No</option><option value="true">Yes</option></select>
+              </div>
+              <div class="field field-full"><label class="field-label" for="cfg-notice">Notice period</label><input class="input" type="text" id="cfg-notice" placeholder="30 days"></div>
+              <section class="field field-full" data-personal-screening>
+                <h3 class="panel-title">Common application questions</h3>
+                <p class="panel-sub">Save answers once for matching forms. Only you can see your saved answers here. Choose Ask me to leave a question open. Check every suggestion before sending.</p>
+                <p class="field-hint">If two salary ranges share a boundary, AutoBot suggests the range starting at your amount.</p>
+                <div class="field">
+                  <label class="field-label" for="cfg-current-city">Current city, state and country</label>
+                  <input id="cfg-current-city" class="input" maxlength="244" placeholder="City, State, Country">
+                </div>
+                <div id="screening-common" class="form-grid"></div>
+                <details class="screening-cities">
+                  <summary>Office schedules by city</summary>
+                  <p class="field-hint">An onsite answer only applies to a five-day schedule in that city. Hybrid work has its own answer.</p>
+                  <div id="screening-cities" class="form-grid"></div>
+                </details>
+              </section>
+              <div class="field field-full">
+                <label class="field-label" for="cfg-cookie-policy">Cookie consent policy</label>
+                <select class="select" id="cfg-cookie-policy">
+                  <option value="hide_banner">Hide banners only</option>
+                  <option value="auto_accept">Auto-accept all</option>
+                  <option value="auto_reject">Auto-reject non-essential</option>
+                </select>
+              </div>
+              <div class="field field-full">
+                <label class="field-label" for="cfg-login-portal-policy">Login-required portal policy</label>
+                <select class="select" id="cfg-login-portal-policy">
+                  <option value="skip_portal">Skip login-required portals</option>
+                  <option value="auto_login">Attempt auto-login with candidate credentials</option>
+                  <option value="pause_for_manual">Flag for manual review</option>
+                </select>
+              </div>
+            </div>
+          </form>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Learned Q&amp;A memory</h2>
+                <p class="panel-sub">Answers you teach are remembered and reused on future forms. Unknown or sensitive questions are always left blank for you.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-refresh-learned-qa">Refresh</button>
+            </div>
+            <div class="qa-add">
+              <div class="field"><label class="field-label" for="learned-qa-new-q">Question / field label</label><input class="input" type="text" id="learned-qa-new-q" placeholder="e.g. Security clearance status"></div>
+              <div class="field"><label class="field-label" for="learned-qa-new-a">Your answer</label><input class="input" type="text" id="learned-qa-new-a" placeholder="e.g. No active clearance"></div>
+              <button class="btn btn-primary" type="button" id="btn-add-learned-qa">Teach rule</button>
+            </div>
+            <div class="qa-list" id="learned-qa-list-container">
+              <div class="empty-state empty-state-sm">Loading learned rules…</div>
+            </div>
+          </div>
+
+          <div class="panel admin-only" id="admin-browser-config-card" hidden>
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Browser engine <span class="tag tag-admin">admin</span></h2>
+                <p class="panel-sub">Chromium is the production default. The experimental Obscura CDP backend is for third-party ATS portals only and is locked during an active run.</p>
+              </div>
+              <span class="badge badge-violet" id="browser-admin-badge">admin restricted</span>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="cfg-browser-engine">Active engine</label>
+                <select class="select" id="cfg-browser-engine"><option value="chromium" selected>Chromium (production)</option><option value="obscura">Obscura v0.2.7 (experimental)</option></select>
+              </div>
+              <div class="field field-center">
+                <label class="check"><input type="checkbox" id="cfg-experimental-browser-toggle"><span>Enable experimental backend</span></label>
+              </div>
+            </div>
+            <div class="engine-status mono" id="browser-engine-status-info">
+              engine <strong id="info-active-engine">chromium</strong> · process <span id="info-proc-status">ready</span> · last check <span id="info-last-health">—</span> · fallback <span id="info-fallback-status">standby</span>
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-secondary btn-sm" type="button" id="btn-save-browser-config">Apply engine configuration</button>
+              <span class="save-receipt" id="browser-config-status-msg" hidden>Engine updated</span>
+            </div>
+          </div>
+        </section>
+
+      </div><!-- /view-scroll -->
+    </main><!-- /main -->
+  </div><!-- /app-shell -->
+
+  <!-- ════════════ Search setup modal ════════════ -->
+  <div class="modal-overlay" id="search-modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="search-modal-title">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" id="search-modal-title">Live keyword search</h3>
+          <p class="modal-sub">Runs a real Chrome search across LinkedIn and public ATS boards. Results are collected for your review — nothing is submitted.</p>
+        </div>
+        <button class="icon-btn" id="search-modal-close-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label class="field-label" for="search-modal-location">Target location</label>
+          <input class="input" type="text" id="search-modal-location" placeholder="City or country">
+          <label class="field-label" for="search-modal-keywords">Secondary keywords <span class="field-hint">comma separated; searched after your primary role</span></label>
+          <input class="input" type="text" id="search-modal-keywords" placeholder="e.g. FastAPI Developer, Python Backend Developer">
+          <div class="pill-row" id="search-modal-suggested-pills"></div>
+        </div>
+        <div class="field">
+          <span class="field-label">Job types</span>
+          <div class="check-row">
+            <label class="check"><input type="checkbox" id="search-modal-jt-fulltime" value="full-time" checked><span>Full-time</span></label>
+            <label class="check"><input type="checkbox" id="search-modal-jt-internship" value="internship" checked><span>Internship</span></label>
+            <label class="check"><input type="checkbox" id="search-modal-jt-contract" value="contract"><span>Contract</span></label>
+            <label class="check"><input type="checkbox" id="search-modal-jt-parttime" value="part-time"><span>Part-time</span></label>
+          </div>
+        </div>
+        <div class="field">
+          <div class="field-row"><span class="field-label">Parallel browsers</span><span class="mono field-value" id="search-modal-browsers-label">2 browsers</span></div>
+          <div class="seg seg-fill" id="browser-count-buttons" role="group" aria-label="Browser count">
+            <button class="seg-btn" data-count="1">1</button>
+            <button class="seg-btn active" data-count="2">2</button>
+            <button class="seg-btn" data-count="3">3</button>
+            <button class="seg-btn" data-count="4">4</button>
+          </div>
+          <input type="hidden" id="search-modal-browsers" value="2">
+        </div>
+        <div class="field">
+          <div class="field-row"><label class="field-label" for="search-modal-threshold">Resume match cutoff</label><span class="mono field-value field-value-strong" id="search-modal-threshold-display">60%</span></div>
+          <input type="range" class="range" id="search-modal-threshold" min="0" max="100" value="60">
+          <div class="pill-row" id="threshold-presets">
+            <button class="chip" data-val="10">10%</button><button class="chip" data-val="20">20%</button><button class="chip" data-val="60">60%</button><button class="chip" data-val="70">70%</button><button class="chip" data-val="80">80%</button><button class="chip" data-val="95">95%</button>
+          </div>
+        </div>
+        <div class="subpanel">
+          <div class="subpanel-head"><h3 class="subpanel-title">Screening answers <span class="field-hint">pre-fill forms; unknown answers stay blank</span></h3></div>
+          <div class="form-grid">
+            <div class="field"><label class="field-label" for="launch-exp-salary">Expected salary</label><input class="input input-sm" type="text" id="launch-exp-salary" placeholder="15 LPA"></div>
+            <div class="field"><label class="field-label" for="launch-years-exp">Experience (yrs)</label><input class="input input-sm" type="number" id="launch-years-exp" min="0" max="40"></div>
+            <div class="field">
+              <label class="field-label" for="launch-work-auth">Work auth</label>
+              <select class="select select-sm" id="launch-work-auth"><option value="">Unspecified</option><option value="Yes">Yes</option><option value="No">No</option></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="launch-sponsorship">Sponsorship</label>
+              <select class="select select-sm" id="launch-sponsorship"><option value="">Unspecified</option><option value="false">No</option><option value="true">Yes</option></select>
+            </div>
+            <div class="field"><label class="field-label" for="launch-notice">Notice period</label><input class="input input-sm" type="text" id="launch-notice" placeholder="30 days"></div>
+          </div>
+        </div>
+        <div class="check-row">
+          <label class="check"><input type="checkbox" id="search-modal-save-settings" checked><span>Remember these settings</span></label>
+          <label class="check"><input type="checkbox" id="search-modal-background" checked><span>Run in background</span></label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="search-modal-cancel-btn">Cancel</button>
+        <button class="btn btn-primary" id="search-modal-submit-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>Start search</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════ Job details modal ════════════ -->
+  <div class="modal-overlay" id="job-modal-overlay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-job-title">
+      <div class="modal-head">
+        <div>
+          <span class="badge" id="modal-platform-badge"></span>
+          <h3 class="modal-title" id="modal-job-title"></h3>
+          <p class="modal-sub" id="modal-job-subtitle"></p>
+        </div>
+        <button class="icon-btn" id="modal-close-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body modal-desc" id="modal-job-desc"></div>
+      <div class="modal-foot">
+        <button class="btn btn-danger-ghost btn-sm" id="modal-delete-btn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+          <span>Delete</span>
+        </button>
+        <div class="head-actions">
+          <button class="btn btn-ghost btn-sm" id="modal-proof-btn" hidden>View proof</button>
+          <button class="btn btn-ghost btn-sm" id="modal-cancel-btn">Close</button>
+          <a class="btn btn-ghost btn-sm" id="modal-linkedin-link" href="#" target="_blank" rel="noopener noreferrer" hidden>
+            <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.46 8.76a1.64 1.64 0 1 0 0-3.28 1.64 1.64 0 0 0 0 3.28m1.4 9.74v-8.37H5.06v8.37z"/></svg>
+            <span>LinkedIn</span>
+          </a>
+          <a class="btn btn-primary btn-sm" id="modal-apply-link" href="#" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
+            <span id="modal-apply-link-text">Open apply form</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ════════════ Proof lightbox ════════════ -->
+  <div class="modal-overlay" id="proof-modal-overlay" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="proof-modal-title">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" id="proof-modal-title">Application proof</h3>
+          <p class="modal-sub" id="proof-modal-subtitle"></p>
+        </div>
+        <button class="icon-btn" id="proof-modal-close-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="modal-body proof-body">
+        <div class="proof-status" id="proof-img-status" role="status" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Loading proof screenshot…</span>
+        </div>
+        <img id="proof-modal-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" alt="Application proof screenshot">
+      </div>
+      <div class="teach-section" id="proof-teach-section" hidden>
+        <div class="subpanel-head"><h3 class="subpanel-title">Teach AutoBot this form</h3><span class="field-hint">saved permanently and reused</span></div>
+        <div id="proof-pending-questions-list"></div>
+        <div class="qa-add qa-add-sm">
+          <div class="field"><input class="input input-sm" type="text" id="proof-custom-q" aria-label="Question from screenshot" placeholder="Question seen in screenshot…"></div>
+          <div class="field"><input class="input input-sm" type="text" id="proof-custom-a" aria-label="Answer to remember" placeholder="Answer to remember…"></div>
+          <button class="btn btn-primary btn-sm" type="button" id="btn-proof-teach-custom">Save rule</button>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost btn-sm modal-foot-end" id="proof-modal-dismiss-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-container" aria-live="polite"></div>
+
+  <script defer src="/static/app.js?v=8.5.0"></script>
+  <dialog id="walkthrough" aria-labelledby="tour-title">
+    <button class="dismiss" aria-label="Close tour">×</button>
+    <div class="demo" aria-hidden="true">
+      <img id="mascot-walk" loading="lazy" src="/static/assets/mascot/crafture-mascot-transparent.webp" alt="">
+      <div class="instrument">
+        <img src="/static/assets/compass/bearing-0.webp" alt="">
+        <canvas></canvas>
+      </div>
+      <div class="demo-paper"></div>
+    </div>
+    <div class="tour-body">
+      <span class="bearing" id="tour-count"></span>
+      <h2 id="tour-title"></h2>
+      <p id="tour-copy" aria-live="polite"></p>
+      <div class="tour-buttons">
+        <button class="btn btn-ghost" id="previous-step">Back</button>
+        <button class="btn btn-primary" id="next-step">Next step →</button>
+      </div>
+    </div>
+  </dialog>
+  <script type="module" src="/static/career-gps.js"></script>
+</body>
+</html>

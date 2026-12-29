@@ -84,16 +84,32 @@ class LinkedInWorkflowManager:
             source_label="LinkedIn (User Supplied)",
         )
 
+        # Keep duplicate imports stable without overwriting anyone else's posting.
         init_db(self.db_path)
         now = datetime.now().isoformat()
         with get_db_connection(self.db_path) as conn:
+            legacy = conn.execute(
+                "SELECT id FROM jobs WHERE stable_id = ? AND owner_user_id = ?",
+                (job.stable_id, user_id),
+            ).fetchone()
+            if not legacy:
+                job.stable_id = f"{job.stable_id}:{user_id}"
+            job.fingerprint = f"{job.fingerprint}:{user_id}"
             conn.execute(
                 """
-                INSERT OR REPLACE INTO jobs (
+                INSERT INTO jobs (
                     stable_id, source_name, title, company, description,
                     employment_type, location, country, is_remote, salary_info,
-                    publication_date, application_url, raw_data, fingerprint, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    publication_date, application_url, raw_data, fingerprint, created_at,
+                    owner_user_id, workplace_type
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(stable_id) DO UPDATE SET
+                    description=excluded.description, application_url=excluded.application_url,
+                    employment_type=excluded.employment_type, location=excluded.location,
+                    country=excluded.country, is_remote=excluded.is_remote, salary_info=excluded.salary_info,
+                    workplace_type=excluded.workplace_type, source_updated_at=excluded.created_at,
+                    fingerprint=excluded.fingerprint
+                WHERE jobs.owner_user_id = excluded.owner_user_id
                 """,
                 (
                     job.stable_id,
@@ -111,6 +127,8 @@ class LinkedInWorkflowManager:
                     json.dumps(job.raw_data),
                     job.fingerprint,
                     now,
+                    user_id,
+                    job.workplace_type,
                 ),
             )
             # Find job internal ID
@@ -170,22 +188,26 @@ class LinkedInWorkflowManager:
         now = datetime.now().isoformat()
         with get_db_connection(self.db_path) as conn:
             job_row = conn.execute(
-                "SELECT id, title, company, location, application_url FROM jobs WHERE stable_id = ?",
-                (job_stable_id,),
+                "SELECT id, title, company, location, application_url FROM jobs WHERE stable_id = ? "
+                "AND (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned'",
+                (job_stable_id, user_id),
             ).fetchone()
             if not job_row:
                 return False
 
             job_id = job_row["id"]
 
-            # Save in applications table
+            evaluation = conn.execute(
+                "SELECT overall_score FROM match_evaluations WHERE user_id = ? AND job_id = ? "
+                "ORDER BY id DESC LIMIT 1", (user_id, job_id)
+            ).fetchone()
             save_application(
                 job_id=job_stable_id,
                 job_title=job_row["title"],
                 company=job_row["company"],
                 location=job_row["location"] or "",
                 apply_type="assisted_linkedin",
-                match_score=0.85,
+                match_score=evaluation["overall_score"] / 100 if evaluation else 0.0,
                 status="submitted",
                 url=job_row["application_url"] or "",
                 notes=f"User confirmed submission: {notes}",

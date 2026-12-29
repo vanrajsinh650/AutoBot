@@ -112,9 +112,11 @@ async def linkedin_scrape_with_resume_handler(request: web.Request) -> web.Respo
     def _cb(lvl: str, msg: str) -> None:
         execution_manager.broadcast("log", {"level": lvl, "message": msg, "user_id": user_id})
 
+    if execution_manager.is_running:
+        return web.json_response({"error": "Another search is in progress. Try again shortly."}, status=409)
+    execution_manager.user_id = user_id
+    execution_manager.is_running = True
     if wait_for_result:
-        execution_manager.user_id = user_id
-        execution_manager.is_running = True
         execution_manager.current_node = "search"
         try:
             result = await run_linkedin_scrape(
@@ -144,8 +146,6 @@ async def linkedin_scrape_with_resume_handler(request: web.Request) -> web.Respo
         })
 
     async def _bg() -> None:
-        execution_manager.user_id = user_id
-        execution_manager.is_running = True
         execution_manager.current_node = "search"
         execution_manager.broadcast("status", {"state": "running", "node": "search", "user_id": user_id})
         try:
@@ -211,11 +211,12 @@ async def linkedin_status_handler(request: web.Request) -> web.Response:
     user_id = get_current_user_id(request)
     if not user_id:
         return web.json_response({"error": "Authentication required"}, status=401)
+    status = execution_manager.status_for(user_id)
     return web.json_response({
         "api": "linkedin",
-        "status": "running" if execution_manager.is_running else "idle",
-        "current_node": execution_manager.current_node,
-        "active_user_id": execution_manager.user_id,
+        "status": status["state"],
+        "current_node": status["node"],
+        "active_user_id": user_id if status["state"] == "running" else None,
     })
 
 
@@ -245,15 +246,14 @@ async def search_live_handler(request: web.Request) -> web.Response:
     user_id = get_current_user_id(request)
     if not user_id:
         return web.json_response({"error": "Authentication required"}, status=401)
-    if execution_manager.is_running:
-        return web.json_response({"error": "An agent task is already running"}, status=409)
-
     body: dict[str, Any] = {}
     try:
         body = await request.json() if request.can_read_body else {}
     except (ValueError, TypeError):
         return web.json_response({"error":"Invalid request body."},status=400)
 
+    if execution_manager.is_running:
+        return web.json_response({"error": "Another search is in progress. Try again shortly."}, status=409)
     user_input = body.get("keywords") or body.get("keyword")
     job_types = body.get("job_types") or ["full-time", "internship"]
     num_browsers = max(1, min(6, int(body.get("num_browsers", 2))))
@@ -269,6 +269,7 @@ async def search_live_handler(request: web.Request) -> web.Response:
             job_types=job_types,
             min_score=min_score,
             answers=answers,
+            location=body.get("location"),
         )
 
     resolved_keywords, origin = resolve_search_keywords(user_provided=user_input, user_id=user_id)
@@ -285,7 +286,6 @@ async def search_live_handler(request: web.Request) -> web.Response:
     execution_manager.user_id = user_id
 
     async def _execute_search():
-        execution_manager.is_running = True
         execution_manager.current_node = "search"
         execution_manager.broadcast("status", {"state": "running", "node": "search", "user_id": user_id})
         execution_manager.broadcast("log", {
@@ -311,6 +311,8 @@ async def search_live_handler(request: web.Request) -> web.Response:
                 target=target,
                 progress_callback=cb,
             )
+            from src.matching.pipeline import refresh_matches
+            refresh_matches(user_id)
             execution_manager.broadcast("log", {"level": "success", "message": "LinkedIn Chrome search completed.", "user_id": user_id})
         except (OSError, RuntimeError, ValueError, BrowserError, ClientError) as e:
             logger.exception("Search task failed")
@@ -320,6 +322,7 @@ async def search_live_handler(request: web.Request) -> web.Response:
             execution_manager.current_node = "idle"
             execution_manager.broadcast("status", {"state": "idle", "node": "idle", "user_id": user_id})
 
+    execution_manager.is_running = True
     execution_manager.active_task = asyncio.create_task(_execute_search())
     return web.json_response({"success": True, "message": f"Direct Chrome search ({target}) started."})
 

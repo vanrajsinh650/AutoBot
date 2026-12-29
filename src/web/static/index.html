@@ -18,7 +18,7 @@
   <script type="importmap">
     {"imports":{"three":"/static/vendor/three.module.js","three/addons/":"/static/vendor/addons/"}}
   </script>
-  <link rel="stylesheet" href="/static/review.css">
+  <link rel="stylesheet" href="/static/review.css?v=8.5.0">
 </head>
 <body>
   <dialog id="auto-dialog" aria-labelledby="auto-title">
@@ -147,6 +147,84 @@
             </div>
           </section>
           <div class="workspace-divider"><h2>Your workspace</h2><button class="btn btn-ghost" id="studio-profile">My profile ↗</button></div>
+
+          <section class="panel" id="engine-control-bar" aria-label="Application engine overview">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Application engine</h2>
+                <p class="panel-sub" id="engine-mode-summary">Loading mode and live daily progress…</p>
+              </div>
+              <div class="head-actions">
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-toggle-onboarding">Setup guide</button>
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-engine-mode-toggle">Switch to Automatic</button>
+                <button class="btn btn-primary btn-sm" type="button" id="btn-engine-pause-toggle">Pause</button>
+              </div>
+            </div>
+            <div class="metric-grid" id="engine-live-grid">
+              <div class="metric"><span class="metric-label">Confirmed today</span><span class="metric-value mono is-emerald" id="eng-confirmed">0 / 150</span><span class="metric-note">real employer receipts</span></div>
+              <div class="metric"><span class="metric-label">In progress</span><span class="metric-value mono" id="eng-in-progress">0</span><span class="metric-note">queued, filling, or verifying</span></div>
+              <div class="metric"><span class="metric-label">Needs answers</span><span class="metric-value mono is-violet" id="eng-needs-answers">0</span><span class="metric-note">unresolved questions</span></div>
+              <div class="metric"><span class="metric-label">Eligible remaining</span><span class="metric-value mono" id="eng-remaining-eligible">—</span><span class="metric-note">open verified forms</span></div>
+            </div>
+          </section>
+
+          <section class="panel" id="onboarding-panel" hidden aria-label="4-step setup">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Quick setup</h2>
+                <p class="panel-sub" id="onboarding-step-label">Step 1 of 4 · Upload your resume, verify facts, set essentials, and choose a mode.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="btn-close-onboarding">Hide</button>
+            </div>
+            <div class="onboarding-steps" id="onboarding-steps">
+              <div class="ob-step" data-ob="1">
+                <h3>1. Upload resume</h3>
+                <p class="field-hint" id="ob-resume-status">Upload a PDF or DOCX resume to extract verified facts automatically.</p>
+                <input type="file" id="ob-resume-input" accept=".pdf,.docx,.doc,.txt" class="input">
+              </div>
+              <div class="ob-step" data-ob="2">
+                <h3>2. Review extracted profile</h3>
+                <div class="form-grid" id="ob-profile-fields">
+                  <div class="field"><label class="field-label" for="ob-full-name">Full name</label><input class="input" id="ob-full-name"></div>
+                  <div class="field"><label class="field-label" for="ob-email">Email</label><input class="input" id="ob-email" type="email"></div>
+                  <div class="field"><label class="field-label" for="ob-phone">Phone</label><input class="input" id="ob-phone" type="tel"></div>
+                  <div class="field"><label class="field-label" for="ob-location">Current location</label><input class="input" id="ob-location" placeholder="City, State, Country"></div>
+                </div>
+              </div>
+              <div class="ob-step" data-ob="3">
+                <h3>3. Essential missing answers</h3>
+                <div class="form-grid" id="ob-missing-grid">
+                  <div class="field"><label class="field-label" for="ob-roles">Preferred roles</label><input class="input" id="ob-roles" placeholder="Software Engineer, Backend Intern"></div>
+                  <div class="field"><label class="field-label" for="ob-arrangement">Work arrangement</label><select class="select" id="ob-arrangement"><option value="any">Remote, hybrid or on-site</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option></select></div>
+                  <div class="field"><label class="field-label" for="ob-salary">Expected salary</label><input class="input" id="ob-salary" placeholder="e.g. 12 LPA"></div>
+                  <div class="field"><label class="field-label" for="ob-notice">Notice period</label><input class="input" id="ob-notice" placeholder="Immediate / 30 days"></div>
+                  <div class="field"><label class="field-label" for="ob-auth">Authorized to work</label><select class="select" id="ob-auth"><option value="">Ask me</option><option value="Yes">Yes</option><option value="No">No</option></select></div>
+                  <div class="field"><label class="field-label" for="ob-sponsor">Needs visa sponsorship</label><select class="select" id="ob-sponsor"><option value="">Ask me</option><option value="No">No</option><option value="Yes">Yes</option></select></div>
+                </div>
+              </div>
+              <div class="ob-step" data-ob="4">
+                <h3>4. Select application mode</h3>
+                <div class="form-grid">
+                  <div class="field">
+                    <label class="field-label" for="ob-mode">Application mode</label>
+                    <select class="select" id="ob-mode">
+                      <option value="manual">Manual review (approve every form)</option>
+                      <option value="automatic">Automatic (apply within authorized scope)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="ob-daily-limit">Daily limit (0–150)</label>
+                    <input class="input" id="ob-daily-limit" type="number" min="0" max="150" value="150">
+                  </div>
+                  <div class="field field-full">
+                    <label class="check"><input type="checkbox" id="ob-authorize"><span>I authorize AutoBot to act strictly within my selected preferences, verified profile/answers, active resume, and daily limit.</span></label>
+                  </div>
+                </div>
+                <button class="btn btn-primary" type="button" id="btn-complete-onboarding">Save setup &amp; apply settings</button>
+              </div>
+            </div>
+          </section>
+
           <div class="metric-grid" id="metric-grid">
             <div class="metric">
               <span class="metric-label">Tracked</span>
@@ -395,6 +473,7 @@
                 <button class="chip is-active" type="button" data-freshness="7d">7d (Default)</button>
                 <button class="chip" type="button" data-freshness="14d">14d</button>
                 <button class="chip" type="button" data-freshness="30d">30d</button>
+                <button class="chip" type="button" data-freshness="date_only">Date only</button>
                 <button class="chip" type="button" data-freshness="unknown">Unknown date</button>
                 <button class="chip" type="button" data-freshness="older">&gt;30d archive</button>
                 <button class="chip" type="button" data-freshness="all">All</button>
@@ -616,6 +695,36 @@
                 <p class="panel-sub">Open each role to review the answers. Only confirmed applications will be sent.</p></div>
               <button class="btn btn-ghost btn-sm" id="refresh-reviews">Refresh queue</button>
             </div>
+            <div class="daily-progress">
+              <label for="daily-meter" id="daily-summary"></label>
+              <progress id="daily-meter" value="0" max="150"></progress>
+              <span id="daily-detail" role="status"></span>
+            </div>
+            <div class="queue-tools">
+              <strong id="queue-mode"></strong>
+              <button class="btn btn-ghost btn-sm" id="review-pause">Pause queue</button>
+            </div>
+            <details class="queue-group"><summary>Outcomes and daily capacity</summary><div id="queue-metrics"></div>
+              <button type="button" id="measure-supply" class="btn btn-ghost btn-sm">Count matching jobs and recent board activity</button>
+              <p role="status" id="queue-supply"></p></details>
+            <section class="attention-box" id="attention-box" hidden aria-label="Needs your attention">
+              <div class="panel-head">
+                <div>
+                  <h3 class="panel-title">Needs your attention</h3>
+                  <p class="panel-sub">Answer each question once and choose how AutoBot should reuse it. Affected jobs resume automatically when in Automatic mode.</p>
+                </div>
+              </div>
+              <div id="attention-items"></div>
+            </section>
+            <details class="queue-group"><summary>Shared questions across your roles</summary>
+              <p>Preview the affected roles before updating drafts. Each role needs separate approval.</p>
+              <div id="question-groups"></div>
+            </details>
+            <div class="queue-tools">
+              <button class="btn btn-ghost btn-sm" id="reviews-back">Previous page</button>
+              <span id="reviews-page"></span>
+              <button class="btn btn-ghost btn-sm" id="reviews-next">Next page</button>
+            </div>
             <div id="review-rows"></div>
             <button id="send-reviewed" class="btn btn-primary" hidden>Submit confirmed applications</button>
           </section>
@@ -679,6 +788,7 @@
                 <span>Select all</span>
               </label>
               <span class="count-pill mono" id="portals-selected-counter">0 selected</span>
+              <button class="btn btn-ghost btn-xs" id="select-eligible" hidden>Select top matches on this page</button>
               <button class="btn btn-primary btn-xs" id="auto-selected" hidden>Auto-apply selected</button>
               <button class="btn btn-ghost btn-xs" id="inspect-selected" hidden>Review selected forms</button>
               <button class="btn btn-ghost btn-xs" id="btn-clear-selection" hidden>Clear</button>
@@ -786,6 +896,17 @@
 
           <div id="profile-sections-container"></div>
 
+          <div class="panel" id="profile-facts-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Extracted facts &amp; provenance</h2>
+                <p class="panel-sub">Every extracted fact keeps its source, resume version, and supporting text. Nothing is fabricated.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="btn-refresh-facts">Refresh facts</button>
+            </div>
+            <div id="profile-facts-list" class="qa-list"><div class="empty-state empty-state-sm">Upload a resume to inspect extracted facts.</div></div>
+          </div>
+
           <div class="panel">
             <div class="panel-head">
               <div>
@@ -826,7 +947,7 @@
               </div>
               <div class="field">
                 <label class="field-label" for="pref-work-arrangement">Work arrangement</label>
-                <select class="select" id="pref-work-arrangement"><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option></select>
+                <select class="select" id="pref-work-arrangement"><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option><option value="any">Remote, hybrid or on-site</option></select>
               </div>
               <div class="field"><label class="field-label" for="pref-min-salary">Minimum salary</label><input class="input" type="number" id="pref-min-salary" min="0" placeholder="0"></div>
               <div class="field field-full"><label class="field-label" for="pref-eligible-countries">Eligible countries <span class="field-hint">comma separated</span></label><input class="input" type="text" id="pref-eligible-countries" placeholder="India, Remote…"></div>
@@ -838,11 +959,51 @@
         <!-- ════════════ Agent Parameters ════════════ -->
         <section class="view" id="view-settings">
           <button type="button" class="btn btn-ghost" id="account-logout" hidden>Sign out</button>
+          <div class="panel" id="mode-settings-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Application mode &amp; authorization</h2>
+                <p class="panel-sub" id="mode-settings-status">Choose Manual review or Automatic within your verified scope.</p>
+              </div>
+              <div class="head-actions">
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-revoke-mode">Revoke authorization</button>
+                <button class="btn btn-primary btn-sm" type="button" id="btn-save-mode">Save mode</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="set-app-mode">Persistent mode</label>
+                <select class="select" id="set-app-mode">
+                  <option value="manual">Manual review</option>
+                  <option value="automatic">Automatic</option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-daily-limit">Daily application limit (0–150)</label>
+                <input class="input" type="number" id="set-daily-limit" min="0" max="150" value="150">
+              </div>
+              <div class="field field-full">
+                <label class="check"><input type="checkbox" id="set-authorize-auto"><span>Authorize automatic inspection and submission for eligible roles covered by my verified answers</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" id="saved-answers-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">Remembered &amp; always-ask answers</h2>
+                <p class="panel-sub">Edit, switch reuse policy, or delete stored screening answers. Changes invalidate affected pending approvals.</p>
+              </div>
+              <button class="btn btn-ghost btn-sm" type="button" id="btn-refresh-saved-answers">Refresh</button>
+            </div>
+            <div id="saved-answers-list" class="qa-list"><div class="empty-state empty-state-sm">No saved screening answers yet.</div></div>
+          </div>
+
           <form class="panel" id="settings-form" autocomplete="off">
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">Search &amp; evaluation parameters</h2>
-                <p class="panel-sub">Saved to config.yaml and applied on the next discovery or draft run.</p>
+                <p class="panel-sub" id="settings-scope">Save your search preferences and screening answers.</p>
               </div>
               <button class="btn btn-primary" type="button" id="btn-save-settings">Save configuration</button>
             </div>
@@ -855,14 +1016,30 @@
                 <label class="field-label" for="cfg-min-score">Minimum match score <span class="mono" id="cfg-score-display">0.70</span></label>
                 <input type="range" class="range" id="cfg-min-score" min="0" max="1" step="0.05" value="0.70">
               </div>
+              <div class="field" data-personal-screening><label class="field-label" for="cfg-current-salary">Current salary (annual)</label><input class="input" id="cfg-current-salary" maxlength="100" placeholder="Include currency or LPA"></div>
               <div class="field"><label class="field-label" for="cfg-exp-salary">Expected salary</label><input class="input" type="text" id="cfg-exp-salary" placeholder="15 LPA"></div>
               <div class="field"><label class="field-label" for="cfg-years-exp">Years of experience</label><input class="input" type="number" id="cfg-years-exp" min="0" max="40" value="2"></div>
               <div class="field"><label class="field-label" for="cfg-work-auth">Work authorization</label><input class="input" type="text" id="cfg-work-auth" placeholder="Yes"></div>
               <div class="field">
                 <label class="field-label" for="cfg-sponsorship">Require sponsorship</label>
-                <select class="select" id="cfg-sponsorship"><option value="false">No</option><option value="true">Yes</option></select>
+                <select class="select" id="cfg-sponsorship"><option value="">Unspecified</option><option value="false">No</option><option value="true">Yes</option></select>
               </div>
               <div class="field field-full"><label class="field-label" for="cfg-notice">Notice period</label><input class="input" type="text" id="cfg-notice" placeholder="30 days"></div>
+              <section class="field field-full" data-personal-screening>
+                <h3 class="panel-title">Common application questions</h3>
+                <p class="panel-sub">Save answers once for matching forms. Only you can see your saved answers here. Choose Ask me to leave a question open. Check every suggestion before sending.</p>
+                <p class="field-hint">If two salary ranges share a boundary, AutoBot suggests the range starting at your amount.</p>
+                <div class="field">
+                  <label class="field-label" for="cfg-current-city">Current city, state and country</label>
+                  <input id="cfg-current-city" class="input" maxlength="244" placeholder="City, State, Country">
+                </div>
+                <div id="screening-common" class="form-grid"></div>
+                <details class="screening-cities">
+                  <summary>Office schedules by city</summary>
+                  <p class="field-hint">An onsite answer only applies to a five-day schedule in that city. Hybrid work has its own answer.</p>
+                  <div id="screening-cities" class="form-grid"></div>
+                </details>
+              </section>
               <div class="field field-full">
                 <label class="field-label" for="cfg-cookie-policy">Cookie consent policy</label>
                 <select class="select" id="cfg-cookie-policy">
@@ -945,6 +1122,8 @@
       </div>
       <div class="modal-body">
         <div class="field">
+          <label class="field-label" for="search-modal-location">Target location</label>
+          <input class="input" type="text" id="search-modal-location" placeholder="City or country">
           <label class="field-label" for="search-modal-keywords">Secondary keywords <span class="field-hint">comma separated; searched after your primary role</span></label>
           <input class="input" type="text" id="search-modal-keywords" placeholder="e.g. FastAPI Developer, Python Backend Developer">
           <div class="pill-row" id="search-modal-suggested-pills"></div>
@@ -982,11 +1161,11 @@
             <div class="field"><label class="field-label" for="launch-years-exp">Experience (yrs)</label><input class="input input-sm" type="number" id="launch-years-exp" min="0" max="40"></div>
             <div class="field">
               <label class="field-label" for="launch-work-auth">Work auth</label>
-              <select class="select select-sm" id="launch-work-auth"><option value="Yes" selected>Yes</option><option value="No">No</option></select>
+              <select class="select select-sm" id="launch-work-auth"><option value="">Unspecified</option><option value="Yes">Yes</option><option value="No">No</option></select>
             </div>
             <div class="field">
               <label class="field-label" for="launch-sponsorship">Sponsorship</label>
-              <select class="select select-sm" id="launch-sponsorship"><option value="false" selected>No</option><option value="true">Yes</option></select>
+              <select class="select select-sm" id="launch-sponsorship"><option value="">Unspecified</option><option value="false">No</option><option value="true">Yes</option></select>
             </div>
             <div class="field"><label class="field-label" for="launch-notice">Notice period</label><input class="input input-sm" type="text" id="launch-notice" placeholder="30 days"></div>
           </div>
@@ -1077,7 +1256,7 @@
 
   <div class="toast-stack" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="/static/app.js?v=8.1.0"></script>
+  <script defer src="/static/app.js?v=8.5.0"></script>
   <dialog id="walkthrough" aria-labelledby="tour-title">
     <button class="dismiss" aria-label="Close tour">×</button>
     <div class="demo" aria-hidden="true">

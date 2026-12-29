@@ -21,9 +21,11 @@ from src.storage.db import (
     get_candidate_profile,
     get_db_connection,
     get_job_preferences,
+    get_profile_facts,
     get_resume_versions,
     save_candidate_profile,
     save_job_preferences,
+    update_profile_fact,
 )
 from src.utils.logger import logger
 
@@ -59,7 +61,8 @@ async def get_profile_handler(request: web.Request) -> web.Response:
             logger.warning("Stored resume text unavailable for user %s", user_id)
 
     return web.json_response({
-        "found": (resume_path is not None and resume_path.exists()) or (profile is not None),
+        "found": resume_path is not None,
+        "filename": versions[0]["version_name"] if versions else (resume_path.name if resume_path else ""),
         "path": str(resume_path or ""),
         "total_chunks": total_chunks,
         "sections": sections_grouped,
@@ -168,7 +171,7 @@ async def update_preferences_handler(request: web.Request) -> web.Response:
         if not 0 <= float(prefs["min_fit_threshold"]) <= 100:
             raise ValueError("Fit must be between 0 and 100")
         save_job_preferences(user_id, prefs)
-        if any(previous.get(k) != v for k, v in data.items() if k != "min_fit_threshold"):
+        if any(previous.get(k) != v for k, v in data.items() if k not in ("min_fit_threshold", "screening_answers")):
             with get_db_connection() as conn:
                 enqueue(conn, user_id)
         return web.json_response({"success": True, "message": "Job preferences saved."})
@@ -181,11 +184,102 @@ async def get_resume_versions_handler(request: web.Request) -> web.Response:
     return web.json_response({"versions": get_resume_versions(user_id)})
 
 
+async def get_profile_facts_handler(request: web.Request) -> web.Response:
+    user_id = get_current_user_id(request)
+    return web.json_response({"facts": get_profile_facts(user_id)})
+
+
+async def update_profile_fact_handler(request: web.Request) -> web.Response:
+    user_id = get_current_user_id(request)
+    fact_key = request.match_info.get("fact_key", "").strip()
+    if not fact_key:
+        return web.json_response({"error": "fact_key is required"}, status=400)
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    invalidated = update_profile_fact(user_id, fact_key, body.get("value", ""))
+    return web.json_response({"success": True, "fact_key": fact_key, "invalidated_approvals": invalidated})
+
+
+async def get_onboarding_handler(request: web.Request) -> web.Response:
+    from src.application import dispatch
+
+    user_id = get_current_user_id(request)
+    profile = get_candidate_profile(user_id) or {}
+    prefs = get_job_preferences(user_id) or {}
+    versions = [v for v in get_resume_versions(user_id) if v.get("is_active")]
+    facts = get_profile_facts(user_id)
+    with get_db_connection() as conn:
+        policy = dispatch.policy(conn, user_id)
+    answers = prefs.get("screening_answers") or {}
+    essential = [
+        ("expected_salary", "Expected salary", "text"),
+        ("notice_period", "Notice period", "text"),
+        ("availability", "Availability to start", "text"),
+        ("willing_to_relocate", "Relocation preference", "select"),
+        ("india_authorized", "Work authorization", "select"),
+        ("india_sponsorship", "Visa sponsorship requirements", "select"),
+        ("current_city", "Current city & country", "text"),
+    ]
+    missing_essentials = [
+        {"key": k, "label": lbl, "type": typ, "value": answers.get(k, "")}
+        for k, lbl, typ in essential
+        if not str(answers.get(k) or "").strip()
+    ]
+    return web.json_response({
+        "has_resume": bool(versions),
+        "active_resume": versions[0]["version_name"] if versions else "",
+        "profile": profile,
+        "facts_count": len(facts),
+        "preferences": prefs,
+        "missing_essentials": missing_essentials,
+        "policy": policy,
+        "completed": bool(policy.get("onboarding_completed")),
+    })
+
+
+async def complete_onboarding_handler(request: web.Request) -> web.Response:
+    from src.application.reviewed import set_application_mode
+
+    user_id = get_current_user_id(request)
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+    if isinstance(body.get("profile"), dict):
+        current = get_candidate_profile(user_id) or {}
+        save_candidate_profile(user_id, {**current, **body["profile"]})
+    if isinstance(body.get("preferences"), dict):
+        current_prefs = get_job_preferences(user_id) or {}
+        merged_answers = {
+            **(current_prefs.get("screening_answers") or {}),
+            **(body["preferences"].get("screening_answers") or {}),
+        }
+        save_job_preferences(user_id, {**current_prefs, **body["preferences"], "screening_answers": merged_answers})
+    mode = body.get("application_mode", "manual")
+    daily_limit = int(body.get("daily_limit", 150))
+    authorize = bool(body.get("authorize", False)) and mode == "automatic"
+    policy = set_application_mode(
+        user_id,
+        mode=mode,
+        daily_limit=daily_limit,
+        scope=body.get("scope") if isinstance(body.get("scope"), dict) else None,
+        authorize=authorize,
+        onboarding_completed=True,
+    )
+    return web.json_response({"success": True, "policy": policy})
+
+
 def register_routes(app: web.Application) -> None:
     app.router.add_get("/api/v1/profile", get_profile_handler)
     app.router.add_post("/api/v1/profile/resume", upload_resume_handler)
     app.router.add_get("/api/v1/profile/candidate", get_candidate_profile_handler)
     app.router.add_put("/api/v1/profile/candidate", update_candidate_profile_handler)
+    app.router.add_get("/api/v1/profile/facts", get_profile_facts_handler)
+    app.router.add_put("/api/v1/profile/facts/{fact_key}", update_profile_fact_handler)
+    app.router.add_get("/api/v1/profile/onboarding", get_onboarding_handler)
+    app.router.add_post("/api/v1/profile/onboarding", complete_onboarding_handler)
     app.router.add_get("/api/v1/profile/preferences", get_preferences_handler)
     app.router.add_put("/api/v1/profile/preferences", update_preferences_handler)
     app.router.add_get("/api/v1/profile/suggested-keywords", get_candidate_suggested_keywords_handler)
@@ -201,3 +295,7 @@ def register_routes(app: web.Application) -> None:
     app.router.add_get("/api/candidate/preferences", get_preferences_handler)
     app.router.add_put("/api/candidate/preferences", update_preferences_handler)
     app.router.add_get("/api/candidate/resumes", get_resume_versions_handler)
+    app.router.add_get("/api/candidate/facts", get_profile_facts_handler)
+    app.router.add_put("/api/candidate/facts/{fact_key}", update_profile_fact_handler)
+    app.router.add_get("/api/candidate/onboarding", get_onboarding_handler)
+    app.router.add_post("/api/candidate/onboarding", complete_onboarding_handler)

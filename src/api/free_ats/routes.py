@@ -161,7 +161,7 @@ async def discover_jobs_handler(request: web.Request) -> web.Response:
             body = await request.json() if request.can_read_body else {}
         except (ValueError, TypeError):
             return web.json_response({"error":"Invalid request body."},status=400)
-        keywords = body.get("keywords")
+        keywords = body.get("keywords") or get_job_preferences(user_id).get("target_roles")
         jobs = await engine.discover_jobs(keywords=keywords)
         refresh_matches(user_id)
         return web.json_response({
@@ -228,10 +228,11 @@ async def get_discovered_jobs_handler(request: web.Request) -> web.Response:
         sql = (
             "SELECT j.*, me.overall_score as fit_score, me.eligibility_status "
             "FROM jobs j "
-            "LEFT JOIN match_evaluations me ON j.id = me.job_id AND me.user_id = ? "
-            "WHERE 1=1"
+            "LEFT JOIN match_evaluations me ON me.id = ("
+            "SELECT MAX(ev.id) FROM match_evaluations ev WHERE ev.user_id = ? AND ev.job_id = j.id) "
+            "WHERE (j.owner_user_id IS NULL OR j.owner_user_id = ?) AND j.status != 'private_unassigned'"
         )
-        params: list[Any] = [user_id]
+        params: list[Any] = [user_id, user_id]
 
         if status != "all":
             sql += " AND j.status = ?"
@@ -257,7 +258,7 @@ async def get_discovered_jobs_handler(request: web.Request) -> web.Response:
             try:
                 min_score = float(min_score_str)
                 sql += " AND me.overall_score >= ?"
-                params.append(min_score)
+                params.append(min_score * 100 if min_score <= 1 else min_score)
             except ValueError:
                 pass
 
@@ -266,12 +267,17 @@ async def get_discovered_jobs_handler(request: web.Request) -> web.Response:
 
         rows = conn.execute(sql, params).fetchall()
 
+    jobs = [dict(r) for r in rows]
+    for job in jobs:
+        # Provider payloads and importer identifiers are not dashboard fields.
+        job.pop("raw_data", None)
+        job.pop("owner_user_id", None)
+
     matching_only = request.query.get("matching_only", "").lower() in ("true", "1")
     if matching_only:
         from src.matching.evaluator import is_job_matching_resume
         filtered_jobs = []
-        for r in rows:
-            row_dict = dict(r)
+        for row_dict in jobs:
             is_ok, _ = is_job_matching_resume(
                 title=row_dict.get("title", ""),
                 description=row_dict.get("description", ""),
@@ -281,7 +287,7 @@ async def get_discovered_jobs_handler(request: web.Request) -> web.Response:
                 filtered_jobs.append(row_dict)
         return web.json_response({"jobs": filtered_jobs})
 
-    return web.json_response({"jobs": [dict(r) for r in rows]})
+    return web.json_response({"jobs": jobs})
 
 
 async def get_sources_health_handler(request: web.Request) -> web.Response:

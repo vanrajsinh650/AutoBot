@@ -312,8 +312,8 @@ class ReviewedBrowser:
         async def transport(route):
             # The worker installs its allowlist last, so it runs before this
             # transport. Playwright does not rerun route handlers on redirects.
-            if route.request.method != "POST" and not route.request.is_navigation_request():
-                return await route.continue_()
+            # Apply the redirect policy to scripts and fetches too. A followed
+            # redirect would otherwise skip the worker's destination check.
             try:
                 response = await route.fetch(max_redirects=0, max_retries=0, timeout=25000)
             except BrowserError:

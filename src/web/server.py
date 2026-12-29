@@ -2,6 +2,8 @@
 Web Dashboard Server for AutoBot v2.
 """
 
+import asyncio
+import hmac
 import os
 from pathlib import Path
 from typing import Any
@@ -10,21 +12,21 @@ from aiohttp import web
 
 from src.api import register_all_routes
 from src.utils.logger import console, logger
+from src.web.protection import (
+    AUTH_PATHS,
+    BUDGETS,
+    Budgets,
+    account_limit,
+    guard,
+    limited,
+    local_request,
+    secure_headers,
+)
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-PUBLIC_EXACT_PATHS = {
-    "/",
-    "/api/status",
-    "/api/browser/health",
-    "/api/auth/register",
-    "/api/auth/login",
-    "/api/v1/architecture",
-    "/api/v1/system/status",
-    "/api/v1/system/browser/health",
-    "/api/v1/auth/register",
-    "/api/v1/auth/login",
-}
+PUBLIC_EXACT_PATHS = AUTH_PATHS | {"/", "/api/v1/architecture"}
+STATUS_PATHS = {"/api/status", "/api/v1/system/status", "/api/browser/health", "/api/v1/system/browser/health"}
 
 
 # Typed aiohttp keys to prevent NotAppKeyWarning
@@ -36,77 +38,90 @@ SESSION_KEY: Any = web.RequestKey("session", object) if hasattr(web, "RequestKey
 
 
 @web.middleware
-async def cache_control_middleware(request: web.Request, handler):
-    """Ensure static assets and dashboard HTML are never stuck in stale browser cache."""
-    origin = request.headers.get("Origin")
-    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and origin != f"{request.scheme}://{request.host}":
-        return web.json_response({"error":"Cross-origin request refused."},status=403)
+async def error_boundary(request: web.Request, handler):
     try:
-        response = await handler(request)
+        return await handler(request)
     except web.HTTPException:
         raise
-    except Exception:  # noqa: BLE001 - final HTTP boundary protects private errors
-        logger.exception("Request failed on %s", request.method)
-        response = web.json_response({"error": "The request could not be completed."}, status=500)
-    if request.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "private, no-store"
-    response.headers["Referrer-Policy"]="no-referrer"
-    response.headers["X-Content-Type-Options"]="nosniff"
-    response.headers["X-Frame-Options"]="DENY"
-    path = request.path
-    if path == "/" or path.startswith("/static/"):
-        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
-    return response
+    except Exception as exc:  # noqa: BLE001 - do not log untrusted request data
+        logger.error("Request failed on %s (%s)", request.method, type(exc).__name__)
+        return web.json_response({"error": "The request could not be completed."}, status=500)
+
+
+def _is_production_runtime() -> bool:
+    """Detect managed/public runtime environments where local zero-login must never activate."""
+    return bool(
+        os.getenv("RENDER")
+        or os.getenv("RENDER_SERVICE_ID")
+        or os.getenv("OCI_RESOURCE_PRINCIPAL_VERSION")
+        or os.getenv("FLY_APP_NAME")
+        or os.getenv("AUTOBOT_ENV", "").strip().lower() == "production"
+        or os.getenv("AUTOBOT_STORAGE_BACKEND", "").strip().lower() == "postgres"
+    )
+
+
+def _resolve_local_session() -> dict[str, Any]:
+    raw_uid = os.getenv("AUTOBOT_LOCAL_USER_ID", "").strip()
+    try:
+        uid = int(raw_uid) if raw_uid else 1
+    except ValueError:
+        uid = 1
+    if uid <= 0:
+        uid = 1
+    email = "local@autobot"
+    try:
+        from src.storage.db import get_db_connection
+
+        with get_db_connection() as conn:
+            row = conn.execute("SELECT email FROM users WHERE id = ?", (uid,)).fetchone()
+            if row and row["email"]:
+                email = row["email"]
+    except Exception:  # noqa: BLE001
+        pass
+    return {"user_id": uid, "role": "admin", "email": email}
 
 
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
-    """
-    Fail-Closed Authentication Middleware for AutoBot v2.1.
-    - Validates Bearer token / auth cookies whenever provided or under strict auth.
-    - In standalone local mode (without strict auth and without token), operates as local admin user (user_id=1).
-    """
-    path = request.path
-
-    # Public exact paths and static assets are accessible anonymously
-    if path in PUBLIC_EXACT_PATHS or path.startswith("/static/"):
+    if request.path in PUBLIC_EXACT_PATHS or request.path.startswith("/static/"):
         return await handler(request)
 
-    strict_auth = os.environ.get("AUTOBOT_STRICT_AUTH") == "1"
+    expected_service_token = os.getenv("AUTOBOT_SERVICE_TOKEN", "").strip()
+    if expected_service_token and not local_request(request):
+        svc_hdr = (request.headers.get("X-AutoBot-Service-Token") or "").strip()
+        if not svc_hdr or not hmac.compare_digest(svc_hdr, expected_service_token):
+            return web.json_response({"error": "Invalid service credentials."}, status=403)
 
-    # Extract authorization token
-    auth_header = request.headers.get("Authorization", "")
-    token = None
-    if auth_header.startswith("Bearer "):
-        token = auth_header.split(" ", 1)[1].strip()
-    if not token:
-        token = request.cookies.get("auth_token") or request.query.get("token")
+    auth = request.headers.get("Authorization")
+    token = auth.removeprefix("Bearer ").strip() if auth and auth.startswith("Bearer ") else None
+    if auth is None:
+        token = request.cookies.get("auth_token")
 
     if token:
         from src.storage.auth import validate_session
-        session = validate_session(token)
+        session = await asyncio.to_thread(validate_session, token)
         if not session:
-            return web.json_response(
-                {"error": "Authentication required. Invalid, expired, or revoked session token."},
-                status=401,
-            )
-        request[USER_ID_KEY] = session["user_id"]
-        request[USER_EMAIL_KEY] = session.get("email")
-        request[SESSION_KEY] = session
-        return await handler(request)
+            return web.json_response({"error": "Authentication required. Invalid or expired session."}, status=401)
+    elif auth is not None or "auth_token" in request.cookies:
+        return web.json_response({"error": "Invalid credentials."}, status=401)
+    elif (
+        os.getenv("AUTOBOT_STRICT_AUTH") == "0"
+        and local_request(request)
+        and not _is_production_runtime()
+    ):
+        session = await asyncio.to_thread(_resolve_local_session)
+    elif request.path in STATUS_PATHS:
+        return web.json_response({"status": "idle", "authenticated": False})
+    else:
+        return web.json_response({"error": "Authentication required."}, status=401)
 
-    if strict_auth:
-        return web.json_response(
-            {"error": "Authentication required. Missing Bearer token or auth cookie."},
-            status=401,
-        )
-
-    # Standalone open-source default (local admin)
-    request[USER_ID_KEY] = 1
-    request[USER_EMAIL_KEY] = "local@autobot"
-    request[SESSION_KEY] = {"user_id": 1, "role": "admin", "email": "local@autobot"}
+    uid = session["user_id"]
+    retry = account_limit(request, uid)
+    if retry:
+        return limited(retry)
+    request[USER_ID_KEY] = uid
+    request[USER_EMAIL_KEY] = session.get("email")
+    request[SESSION_KEY] = session
     return await handler(request)
 
 
@@ -264,8 +279,12 @@ async def staging_get_draft_handler(request: web.Request) -> web.Response:
 def create_app() -> web.Application:
     """Build and configure the aiohttp Application instance with centralized auth middleware."""
     from src.discovery.sources.external_apis.credentials import load_secure_env
+    from src.storage.db import init_db
     load_secure_env()
-    app = web.Application(middlewares=[cache_control_middleware, auth_middleware])
+    init_db()
+    app = web.Application(middlewares=[error_boundary, guard, auth_middleware])
+    app[BUDGETS] = Budgets()
+    app.on_response_prepare.append(secure_headers)
     app.on_startup.append(_start_scheduler)
     app.on_startup.append(_init_staging_storage)
     from src.matching.pipeline import background_search

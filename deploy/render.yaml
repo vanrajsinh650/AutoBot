@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: autobot-execution-backend
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/v1/architecture
+    envVars:
+      - key: AUTOBOT_STORAGE_BACKEND
+        value: postgres
+      - key: AUTOBOT_REVIEWED_APPLY
+        value: "1"
+      - key: AUTOBOT_LIVE_SEND
+        value: "0"
+      - key: AUTOBOT_BROWSER_PROVIDER
+        value: cloudflare
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_FALLBACK_MODEL
+        value: openai/gpt-oss-120b
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: AUTOBOT_SERVICE_TOKEN
+        sync: false

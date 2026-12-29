@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 import xml.etree.ElementTree as ET
 
 import aiohttp
+from src.discovery.adapters.throttle import cooling, defer, request_count
 from bs4 import BeautifulSoup
 
 from src.discovery.models import EmploymentType, JobSourceConfig, NormalizedJob, SourceType
@@ -220,13 +221,18 @@ async def fetch_ats_payload(
                 kwargs: Dict[str, Any] = {"headers": headers, "timeout": timeout, "allow_redirects": allow_redirects}
                 if method.upper() == "POST" and json_body is not None:
                     kwargs["json"] = json_body
+                if cooling(url):
+                    return None
+                request_count.set(request_count.get()+1)
                 async with req_fn(url, **kwargs) as resp:
                     if resp.status == 304:
                         if adapter is not None:
                             adapter.last_not_modified = True
                         return None
                     if resp.status == 429:
-                        retry_after = min(5.0, float(resp.headers.get("Retry-After", "1.5") or 1.5)) if str(resp.headers.get("Retry-After", "")).isdigit() else 1.5
+                        if defer(url, resp.headers.get("Retry-After") if isinstance(resp.headers, Mapping) else None, 60 if attempt else None):
+                            return None
+                        retry_after = 1.5
                         logger.warning(f"Rate limit HTTP 429 from {label} for '{board}'. Respecting backoff ({retry_after}s).")
                         if attempt == 0:
                             await asyncio.sleep(retry_after)

@@ -10,6 +10,8 @@ from datetime import datetime
 import json
 import os
 import random
+import sqlite3
+import time
 from typing import Any, Dict, List, Optional
 import uuid
 import aiohttp
@@ -167,11 +169,18 @@ class DiscoveryScheduler:
             )
             return None
 
+        from src.discovery.adapters.throttle import request_count, storage
+        token = request_count.set(0)
+        location = storage.set(self.db_path)
+        started = time.monotonic()
+        fetched = None
+        ok = False
         try:
             async with lock:
                 logger.info(f"[scheduler]Starting sync for '{source.name}' ({source.source_type.value}:{source.board_token_or_slug})")
                 try:
                     res: FetchSourceResult = await self.engine._fetch_single_source(source, session)
+                    fetched = time.monotonic()
                     src, jobs, err = res
                     is_complete = res.is_complete
 
@@ -189,6 +198,7 @@ class DiscoveryScheduler:
                         async with self._persist_lock:
                             await asyncio.to_thread(_touch_304)
                         logger.info(f"[scheduler]HTTP 304 Not Modified for '{source.name}' (zero delta skipped).")
+                        ok = True
                         return res
 
                     if err is None and isinstance(jobs, list):
@@ -211,6 +221,7 @@ class DiscoveryScheduler:
                                             last_modified=getattr(res, "last_modified", ""),
                                         )
                                 await asyncio.to_thread(_save_etag)
+                        ok = bool(is_complete)
                         logger.info(
                             f"[scheduler]Sync completed for '{source.name}': {len(jobs)} jobs (is_complete={is_complete})"
                         )
@@ -245,7 +256,22 @@ class DiscoveryScheduler:
                     await asyncio.to_thread(self.registry.record_sync_failure, source.source_type.value, source.board_token_or_slug, err_desc)
                     return FetchSourceResult(source, None, e, is_complete=False)
         finally:
+            count = request_count.get()
+            request_count.reset(token)
+            storage.reset(location)
+            end = time.monotonic()
             await asyncio.to_thread(self.release_lease, resource_key, lease_token)
+            if count:
+                def record():
+                    with get_db_connection(self.db_path) as db:
+                        db.execute("""insert into board_observations(provider,tenant,requests,fetch_ms,process_ms,success)
+                            values(?,?,?,?,?,?)""",(source.source_type.value,source.board_token_or_slug,count,
+                            round(((fetched or end)-started)*1000),round((end-(fetched or end))*1000),int(ok)))
+                        db.execute("delete from board_observations where ts<unixepoch()-604800")
+                try:
+                    await asyncio.to_thread(record)
+                except sqlite3.Error:
+                    logger.warning("Board timing unavailable")
 
     def recover_stale_tasks(self) -> int:
         """Reset interrupted running crawl tasks and clean expired leases on startup."""

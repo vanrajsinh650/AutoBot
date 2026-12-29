@@ -11,6 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from src.discovery.models import EmploymentType, NormalizedJob
+from src.discovery.verification.freshness_intl import normalize_country as discovery_country
 
 
 class EligibilityStatus(str, Enum):
@@ -20,6 +21,8 @@ class EligibilityStatus(str, Enum):
 
 
 COUNTRY_SYNONYMS = {
+    "uae": "united arab emirates",
+    "ae": "united arab emirates",
     "us": "united states",
     "usa": "united states",
     "united states of america": "united states",
@@ -86,6 +89,10 @@ def resolve_job_country(location: str, explicit_country: str = "") -> Optional[s
         norm = normalize_country(explicit_country)
         if norm in COUNTRY_SYNONYMS.values():
             return norm
+        # Use the same recognized country names as the verified openings feed.
+        country = discovery_country(explicit_country)
+        if country and country != "Worldwide":
+            return normalize_country(country)
 
     loc_lower = location.lower().strip()
     if not loc_lower or loc_lower in ("remote", "anywhere", "worldwide"):
@@ -108,6 +115,10 @@ def resolve_job_country(location: str, explicit_country: str = "") -> Optional[s
         for city in cities:
             if re.search(rf"\b{re.escape(city)}\b", loc_lower):
                 return country
+
+    country = discovery_country(location)
+    if country and country != "Worldwide":
+        return normalize_country(country)
 
     norm = normalize_country(location)
     if norm in COUNTRY_SYNONYMS.values():

@@ -119,6 +119,7 @@ def delete_user_account_and_data(
             # Nullify audit log user references for any historical entries
             conn.execute("UPDATE audit_logs SET user_id = NULL WHERE user_id = ?", (user_id,))
             # Explicitly delete all tenant-scoped data in strict leaf-to-root dependency order
+            conn.execute("DELETE FROM job_alerts WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM application_events WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM application_packs WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM match_evaluations WHERE user_id = ?", (user_id,))

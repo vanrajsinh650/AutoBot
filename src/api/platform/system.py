@@ -22,6 +22,7 @@ from src.api.shared import (
     get_current_user_id,
     resolve_path,
 )
+from src.application.screening import QUESTIONS
 from src.discovery.board_registry import BoardRegistry
 from src.discovery.crawlers.career_crawler import PersistentCrawlQueue
 from src.discovery.identity.board_resolver import detect_board_from_url
@@ -101,19 +102,15 @@ async def get_status(request: web.Request) -> web.Response:
         active = conn.execute("SELECT file_path FROM resume_versions WHERE user_id=? AND is_active=1 ORDER BY id DESC LIMIT 1",(user_id,)).fetchone()
     resume_path = active[0] if active else (cfg.profile.resume_path if user_id==1 else "")
     resume_exists = bool(resume_path and resolve_path(resume_path).is_file())
-    session_exists = resolve_path("data/session/browser_state.json").exists()
+    status = execution_manager.status_for(user_id)
     db_stats = get_stats(user_id=user_id)
     db_stats["total"] = sum(db_stats.values())
 
     return web.json_response({
-        "status": "running" if execution_manager.is_running else "idle",
-        "current_node": execution_manager.current_node,
+        "status": status["state"],
+        "current_node": status["node"],
         "resume_found": resume_exists,
-        "resume_path": resume_path,
-        "session_saved": session_exists,
         "llm_provider": env.llm_provider,
-        "llm_model": env.llm_model,
-        "qdrant_url": env.qdrant_url,
         "qdrant_collection": env.qdrant_collection,
         "stats": db_stats,
         "user_id": user_id,
@@ -180,8 +177,23 @@ async def get_config_handler(request: web.Request) -> web.Response:
     prefs = get_job_preferences(user_id)
     data.setdefault("apply", {})["min_match_score"] = prefs["min_fit_threshold"] / 100
     if not is_admin_user(user_id):
-        data["apply"].pop("answers", None)
-        data.pop("profile", None)
+        # The candidate dashboard writes /candidate/preferences, never system YAML.
+        locations = prefs["target_locations"] or []
+        countries = prefs["eligible_countries"] or []
+        default_location = countries[0] if len(countries) == 1 else data.get("search", {}).get("location", "")
+        data = {
+            "personal": True,
+            "screening_questions": QUESTIONS,
+            "search": {
+                "keywords": prefs["target_roles"],
+                "location": locations[0] if locations else default_location,
+                "job_type": prefs["employment_types"],
+            },
+            "apply": {
+                "min_match_score": prefs["min_fit_threshold"] / 100,
+                "answers": prefs.get("screening_answers") or {},
+            },
+        }
     return web.json_response(data)
 
 
@@ -262,19 +274,25 @@ async def sse_logs_stream(request: web.Request) -> web.StreamResponse:
         headers["Access-Control-Allow-Origin"] = origin
         headers["Access-Control-Allow-Credentials"] = "true"
 
+    if sum(uid == user_id for uid in execution_manager.subscribers.values()) >= 4:
+        return web.json_response({"error": "Too many open streams."}, status=429, headers={"Retry-After":"15"})
     response = web.StreamResponse(status=200, reason="OK", headers=headers)
-    await response.prepare(request)
     execution_manager.subscribers[response] = user_id
     try:
+        await response.prepare(request)
         for item in execution_manager.recent_logs[-20:]:
             item_user = item.get("data", {}).get("user_id") if isinstance(item.get("data"), dict) else None
             if item_user is None or item_user == user_id:
                 await response.write(f"event: {item['type']}\ndata: {json.dumps(item['data'])}\n\n".encode())
         await response.write(
-            f"event: status\ndata: {json.dumps({'state': 'running' if execution_manager.is_running else 'idle', 'node': execution_manager.current_node})}\n\n".encode()
+            f"event: status\ndata: {json.dumps(execution_manager.status_for(user_id))}\n\n".encode()
         )
         while True:
             await asyncio.sleep(15)
+            from src.storage.auth import validate_session
+            token = request.headers.get("Authorization", "").removeprefix("Bearer ") or request.cookies.get("auth_token")
+            if token and not await asyncio.to_thread(validate_session, token):
+                break
             await response.write(b": ping\n\n")
     except ConnectionError:
         logger.debug("Telemetry subscriber disconnected")
@@ -286,7 +304,7 @@ async def sse_logs_stream(request: web.Request) -> web.StreamResponse:
 def _verify_webhook_secret(request: web.Request, raw_body: bytes) -> bool:
     secret = os.environ.get("AUTOBOT_WEBHOOK_SECRET", "").strip()
     if not secret:
-        return True
+        return False
     header_secret = (request.headers.get("X-Webhook-Secret") or request.headers.get("X-Changedetection-Secret") or "").strip()
     if header_secret and hmac.compare_digest(header_secret, secret):
         return True
@@ -389,10 +407,22 @@ async def ats_webhook_handler(request: web.Request) -> web.Response:
     return web.json_response({"status": "ignored", "reason": "No actionable job payload fields"})
 
 
+async def get_metrics_handler(request: web.Request) -> web.Response:
+    from src.browser.backends.provider_factory import browser_usage_summary
+    from src.utils.groq_client import groq_usage_summary
+
+    uid = get_current_user_id(request)
+    return web.json_response({
+        "groq": groq_usage_summary(uid),
+        "browser": browser_usage_summary(uid),
+    })
+
+
 def register_routes(app: web.Application) -> None:
     app.router.add_get("/api/v1/architecture", get_architecture_handler)
     app.router.add_get("/api/v1/system/status", get_status)
     app.router.add_get("/api/v1/system/stats", get_stats_handler)
+    app.router.add_get("/api/v1/system/metrics", get_metrics_handler)
     app.router.add_get("/api/v1/system/config", get_config_handler)
     app.router.add_post("/api/v1/system/config", save_config_handler)
     app.router.add_get("/api/v1/system/browser/health", get_browser_health_handler)
@@ -401,6 +431,7 @@ def register_routes(app: web.Application) -> None:
 
     # Legacy endpoints preserved
     app.router.add_get("/api/status", get_status)
+    app.router.add_get("/api/metrics", get_metrics_handler)
     app.router.add_get("/api/browser/health", get_browser_health_handler)
     app.router.add_post("/api/browser/configure", configure_browser_handler)
     app.router.add_get("/api/stats", get_stats_handler)

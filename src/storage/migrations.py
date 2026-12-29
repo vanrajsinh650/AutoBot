@@ -3,14 +3,117 @@ Database schema migrations for AutoBot v2.
 Non-destructive migrations ensuring tenant isolation and backward compatibility.
 """
 
-from datetime import datetime
 import sqlite3
-from typing import Optional
+from datetime import datetime
 
 from src.utils.logger import logger
 
+CURRENT_SCHEMA_VERSION = 18
 
-CURRENT_SCHEMA_VERSION = 11
+
+def _ensure_v18_production_engine(conn: sqlite3.Connection) -> None:
+    """Additive v18 production schema: fact provenance, modes, attention reuse, usage metrics."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS profile_facts (
+            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id             INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            fact_key            TEXT NOT NULL,
+            category            TEXT NOT NULL DEFAULT 'general',
+            value_json          TEXT NOT NULL DEFAULT '""',
+            source              TEXT NOT NULL DEFAULT 'resume',
+            resume_version      INTEGER,
+            supporting_text     TEXT NOT NULL DEFAULT '',
+            verification_status TEXT NOT NULL DEFAULT 'extracted',
+            updated_at          TEXT NOT NULL,
+            UNIQUE(user_id, fact_key)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_profile_facts_user ON profile_facts(user_id, category)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS groq_usage_logs (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id            INTEGER,
+            task               TEXT NOT NULL,
+            model              TEXT NOT NULL,
+            prompt_tokens      INTEGER NOT NULL DEFAULT 0,
+            completion_tokens  INTEGER NOT NULL DEFAULT 0,
+            latency_ms         INTEGER NOT NULL DEFAULT 0,
+            cached             INTEGER NOT NULL DEFAULT 0,
+            success            INTEGER NOT NULL DEFAULT 1,
+            estimated_cost_usd REAL NOT NULL DEFAULT 0.0,
+            created_at         INTEGER NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS browser_usage_logs (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id       INTEGER,
+            provider      TEXT NOT NULL,
+            action        TEXT NOT NULL,
+            session_id    TEXT NOT NULL DEFAULT '',
+            duration_ms   INTEGER NOT NULL DEFAULT 0,
+            success       INTEGER NOT NULL DEFAULT 1,
+            error_detail  TEXT NOT NULL DEFAULT '',
+            created_at    INTEGER NOT NULL
+        )
+    """)
+    dp_cols = {r[1] for r in conn.execute("PRAGMA table_info(dispatch_policy)")}
+    for col, ddl in (
+        ("application_mode", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("auto_scope", "TEXT NOT NULL DEFAULT '{}'"),
+        ("authorized_at", "INTEGER"),
+        ("scope_revision", "TEXT NOT NULL DEFAULT ''"),
+        ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in dp_cols:
+            conn.execute(f"ALTER TABLE dispatch_policy ADD COLUMN {col} {ddl}")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS review_memory_rules (
+            user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            scope            TEXT NOT NULL,
+            reuse_mode       TEXT NOT NULL DEFAULT 'remember_auto',
+            employer_context TEXT NOT NULL DEFAULT '',
+            country          TEXT NOT NULL DEFAULT '',
+            currency         TEXT NOT NULL DEFAULT '',
+            units            TEXT NOT NULL DEFAULT '',
+            intent           TEXT NOT NULL DEFAULT '',
+            updated          INTEGER NOT NULL,
+            PRIMARY KEY(user_id, scope)
+        )
+    """)
+    cp_cols = {r[1] for r in conn.execute("PRAGMA table_info(candidate_profiles)")}
+    for col, ddl in (
+        ("first_name", "TEXT NOT NULL DEFAULT ''"),
+        ("middle_name", "TEXT NOT NULL DEFAULT ''"),
+        ("last_name", "TEXT NOT NULL DEFAULT ''"),
+        ("country_calling_code", "TEXT NOT NULL DEFAULT ''"),
+        ("personal_website", "TEXT NOT NULL DEFAULT ''"),
+        ("explicit_years_experience", "TEXT NOT NULL DEFAULT ''"),
+        ("spoken_languages", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if col not in cp_cols:
+            conn.execute(f"ALTER TABLE candidate_profiles ADD COLUMN {col} {ddl}")
+
+
+def _review_storage(conn: sqlite3.Connection) -> None:
+    """Complete early v15 databases without rebuilding the live job catalog."""
+    columns = {row[1] for row in conn.execute("pragma table_info(review_memory)")}
+    for name in ("label", "options"):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE review_memory ADD COLUMN {name} TEXT DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_review_sampling ON application_queue(user_id,provider,updated,state)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS board_observations(
+        provider TEXT NOT NULL, tenant TEXT NOT NULL, ts INTEGER NOT NULL DEFAULT(unixepoch()),
+        requests INTEGER NOT NULL, fetch_ms INTEGER NOT NULL, process_ms INTEGER NOT NULL,
+        success INTEGER NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_board_observed ON board_observations(ts)")
+    # Board sync tests these keys for every posting inside a single write
+    # transaction. A scan of every open posting blocks unrelated queue writes.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_board_posting ON canonical_jobs(ats_provider,ats_tenant,ats_job_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cj_company_status ON canonical_jobs(company_id,job_status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_company_alias_domain ON company_aliases(alias_domain)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_company_alias_name ON company_aliases(alias_name)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_source_prefix ON jobs(stable_id COLLATE NOCASE)")
 
 
 def run_migrations(conn: sqlite3.Connection) -> None:
@@ -28,6 +131,18 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         pass
 
     conn.execute("PRAGMA foreign_keys = ON")
+
+    if conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('schema_migrations','review_memory','application_queue','origin_cooldown','canonical_jobs','company_aliases','jobs')").fetchone()[0] == 7 and conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE version IN (15,16,17)"
+    ).fetchone():
+        with conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            _review_storage(conn)
+            _ensure_v18_production_engine(conn)
+            conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?)",
+                         (CURRENT_SCHEMA_VERSION, datetime.now().isoformat(), "Production engine: provenance, modes, attention reuse, usage metrics"))
+        return
 
     # 1. Migration tracking table
     conn.execute("""
@@ -126,10 +241,8 @@ def run_migrations(conn: sqlite3.Connection) -> None:
             is_admin       INTEGER DEFAULT 0
         )
     """)
-    try:
+    if "is_admin" not in {r[1] for r in conn.execute("PRAGMA table_info(users)")}:
         conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0")
-    except Exception:
-        pass
 
     # Create default user if none exists (for backward compatibility)
     cur = conn.execute("SELECT id FROM users WHERE id = 1")
@@ -158,6 +271,8 @@ def run_migrations(conn: sqlite3.Connection) -> None:
             created_at     TEXT NOT NULL
         )
     """)
+    # Retire legacy plaintext bearer tokens on upgrade.
+    conn.execute("DELETE FROM user_sessions WHERE token NOT LIKE 'sha256:%'")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at)")
 
@@ -280,6 +395,11 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_stable_id ON jobs(stable_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_fingerprint ON jobs(fingerprint)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_company_title ON jobs(company, title)")
+
+    # NULL means a public listing. Imported postings belong only to their importer.
+    # Historical imports with no surviving event must never become public.
+    if "owner_user_id" not in {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}:
+        conn.execute("ALTER TABLE jobs ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE")
 
     # 8b. v2.3 Columns on job_sources
     source_cols = {r[1] if isinstance(r, (tuple, list)) else r["name"] for r in conn.execute("PRAGMA table_info(job_sources)").fetchall()}
@@ -936,10 +1056,67 @@ def run_migrations(conn: sqlite3.Connection) -> None:
             UNIQUE(user_id,job_key), UNIQUE(user_id,target)
         )
     """)
+    conn.execute("""
+        UPDATE jobs SET owner_user_id = (
+            SELECT e.user_id FROM application_events e
+            WHERE e.job_id = jobs.id AND e.event_type = 'discovered'
+            ORDER BY e.id DESC LIMIT 1
+        ), workplace_type = CASE WHEN is_remote THEN 'remote' ELSE workplace_type END
+        WHERE stable_id LIKE 'manual:%' AND source_name = 'LinkedIn (User Supplied)'
+          AND owner_user_id IS NULL
+    """)
+    conn.execute("""
+        UPDATE jobs SET status = 'private_unassigned'
+        WHERE stable_id LIKE 'manual:%' AND source_name = 'LinkedIn (User Supplied)'
+          AND owner_user_id IS NULL
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_owner ON jobs(owner_user_id)")
+    if "screening_answers" not in {r[1] for r in conn.execute("PRAGMA table_info(job_preferences)")}:
+        conn.execute("ALTER TABLE job_preferences ADD COLUMN screening_answers TEXT DEFAULT '{}'")
+    _ensure_columns("application_queue", [
+        ("lease", "TEXT DEFAULT ''"), ("attempt", "TEXT DEFAULT ''"), ("provider", "TEXT DEFAULT ''"),
+        ("approval","TEXT DEFAULT ''"), ("expires","INTEGER DEFAULT 0"), ("signature","TEXT DEFAULT ''"),
+        ("sent_at","INTEGER"), ("reason","TEXT DEFAULT ''"), ("review_at","INTEGER"),
+        ("review_ms","INTEGER"), ("checked_eligibility","INTEGER DEFAULT 0"),
+    ])
+    _ensure_columns("canonical_jobs", [("publication_source","TEXT DEFAULT ''"), ("publication_precision","TEXT DEFAULT ''")])
+    conn.execute("""CREATE TABLE IF NOT EXISTS dispatch_policy(
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        zone TEXT NOT NULL DEFAULT 'Asia/Kolkata', goal INTEGER NOT NULL DEFAULT 150,
+        cap INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0,
+        fixture INTEGER NOT NULL DEFAULT 0, window_hours INTEGER)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS dispatch_keys(
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,identity TEXT NOT NULL,
+        attempt TEXT NOT NULL, PRIMARY KEY(user_id,identity))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS dispatch_attempts(
+        attempt TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        job_key TEXT NOT NULL,snapshot TEXT NOT NULL,sent_at INTEGER NOT NULL,
+        confirmed_at INTEGER,proof_hash TEXT, UNIQUE(user_id,job_key))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS attempt_events(
+        id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        job_key TEXT NOT NULL,attempt TEXT NOT NULL,provider TEXT NOT NULL,
+        stage TEXT NOT NULL,reason TEXT NOT NULL,ts INTEGER NOT NULL DEFAULT(unixepoch()),
+        elapsed_ms INTEGER,adapter TEXT NOT NULL,evidence TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_attempt_history ON attempt_events(user_id,attempt,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_dispatch_day ON application_queue(user_id,sent_at)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS review_memory(
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        scope TEXT NOT NULL, answer TEXT NOT NULL, updated INTEGER NOT NULL,
+        PRIMARY KEY(user_id,scope))""")
+    _review_storage(conn)
+    _ensure_v18_production_engine(conn)
+    conn.execute("""CREATE TABLE IF NOT EXISTS origin_cooldown(
+        origin TEXT PRIMARY KEY, until_ts INTEGER NOT NULL)""")
+    queue_columns = {r[1] for r in conn.execute("PRAGMA table_info(application_queue)")}
+    if "inspection_ms" not in queue_columns:
+        conn.execute("ALTER TABLE application_queue ADD COLUMN inspection_ms INTEGER")
+    if "attempt_ms" not in queue_columns:
+        conn.execute("ALTER TABLE application_queue ADD COLUMN attempt_ms INTEGER")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_state ON application_queue(state,id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_queue_progress ON application_queue(user_id,state,updated)")
     conn.execute(
         "INSERT OR REPLACE INTO schema_migrations (version, applied_at, description) VALUES (?, ?, ?)",
-        (CURRENT_SCHEMA_VERSION, datetime.now().isoformat(), "Resume matching and reviewed applications"),
+        (CURRENT_SCHEMA_VERSION, datetime.now().isoformat(), "Reviewed dispatch leases, scoped approvals and transmission evidence"),
     )
     conn.commit()
     logger.info("[db]✓ Database schema migrations applied successfully[/db]")

@@ -11,6 +11,7 @@ from datetime import datetime
 import json
 from typing import Any, Dict, List, Optional
 import aiohttp
+from src.discovery.adapters.throttle import cooling, defer, request_count
 
 from src.discovery.adapters.base import (
     BaseJobSourceAdapter,
@@ -77,11 +78,18 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
                 if getattr(self, "_conditional_headers", None):
                     headers.update(self._conditional_headers)
                 timeout = aiohttp.ClientTimeout(total=25, connect=10, sock_read=15)
+                if cooling(url):
+                    self.is_last_sync_complete = False
+                    return []
+                request_count.set(request_count.get()+1)
                 async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as resp:
                     if resp.status == 304:
                         self.last_not_modified = True
                         return []
                     if resp.status == 429:
+                        if defer(url, resp.headers.get("Retry-After") if isinstance(resp.headers, Mapping) else None, 60 if attempt else None):
+                            self.is_last_sync_complete = False
+                            return []
                         logger.warning(f"Rate limited (HTTP 429) by Greenhouse for '{board}'. Attempt {attempt+1}/2.")
                         if attempt == 0:
                             await asyncio.sleep(0.5)
@@ -157,7 +165,7 @@ class GreenhouseAdapter(BaseJobSourceAdapter):
                 stable_id = f"greenhouse:{board}:{job_id}"
                 app_url = item.get("absolute_url", f"https://boards.greenhouse.io/{board}/jobs/{job_id}")
                 source_updated = item.get("updated_at") or ""
-                first_pub = item.get("first_published") or item.get("updated_at") or ""
+                first_pub = item.get("first_published") or ""
 
                 job = NormalizedJob(
                     stable_id=stable_id,

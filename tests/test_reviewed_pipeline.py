@@ -128,8 +128,10 @@ async def test_worker(tmp_path, monkeypatch, case):
             )
             assert result["before_png"] and "ABC12345" in result["receipt"]
             async with TestClient(TestServer(create_app())) as client:
+                from src.storage.auth import create_session
+                owner = {"Authorization": "Bearer " + create_session(1, "default@autobot.local")}
                 assert (
-                    await client.get("/api/proofs/" + result["after_png"])
+                    await client.get("/api/proofs/" + result["after_png"], headers=owner)
                 ).status == 200
                 reg = await client.post(
                     "/api/auth/register",
@@ -164,8 +166,9 @@ async def test_upload_docx_and_session(monkeypatch):
             },
         )
         assert response.status == 200
-        token = (await response.json())["token"]
-        headers = {"Authorization": "Bearer " + token}
+        assert "token" not in await response.json()
+        assert response.cookies["auth_token"]["httponly"]
+        headers = {"Cookie": "auth_token=" + response.cookies["auth_token"].value}
         buf = BytesIO()
         with ZipFile(buf, "w") as z:
             z.writestr(
@@ -240,7 +243,9 @@ async def test_dashboard_authenticated_review(monkeypatch, tmp_path):
         await process_search(claim_search())
         await page.click("#nav-apply-portals")
         await expect(page.locator(".inspect-one")).to_be_visible()
-        await page.check("#portals-select-all-checkbox")
+        await expect(page.locator("#daily-summary")).to_contain_text("0 of 150 verified today")
+        await page.click("#select-eligible")
+        await expect(page.locator("#portals-selected-counter")).to_have_text("1 selected")
         await page.click("#auto-selected")
         await expect(page.locator("#auto-contact")).to_contain_text("cv.txt")
         await expect(page.locator("#auto-roles")).to_contain_text("Software Engineer")
@@ -307,6 +312,7 @@ async def test_dashboard_authenticated_review(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_upload_and_bounded_matching_across_pages(monkeypatch):
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
     from src.api.free_ats.service import query_free_ats_jobs
     from src.discovery.sources.manifest import load_source_manifest
 
@@ -512,8 +518,9 @@ async def test_multiple_reviewed_roles_with_intercepted_forms(tmp_path, monkeypa
         queue_action(
             1, {"action": "inspect", "items": [{"key": "c:" + p} for p in cases]}
         )
-        for _ in cases:
-            assert await work_once(browser)
+        monkeypatch.setenv("AUTOBOT_HEADFUL", "0")
+        for _ in range(2):
+            assert await work_once(browser, parallel_inspection=True)
         assert not sent
         tasks = list_tasks(1)
         assert all(t["state"] == "review" for t in tasks)
@@ -1024,7 +1031,7 @@ async def test_reviewed_transport_stops_post_replay():
     async def show(request):
         return web.Response(
             content_type="text/html",
-            text="<form method=post><button>Send</button></form>",
+            text='<script src="/redirect.js"></script><form method=post><button>Send</button></form>',
         )
 
     async def redirect(request):
@@ -1033,6 +1040,7 @@ async def test_reviewed_transport_stops_post_replay():
 
     app = web.Application()
     app.router.add_get("/", show)
+    app.router.add_get("/{path:.*}", redirect)
     app.router.add_post("/{path:.*}", redirect)
     backend = ChromiumBackend(headless=True)
     backend.proxy = ""
@@ -1044,5 +1052,5 @@ async def test_reviewed_transport_stops_post_replay():
             await page.click("button", timeout=4000)
         except Error:
             pass
-        assert requests == ["/"]
+        assert requests == ["/redirect.js", "/"]
         await ctx.close()

@@ -10,7 +10,7 @@ from pathlib import Path
 from aiohttp import web
 from dotenv import load_dotenv
 
-from src.application.worker import work_once
+from src.application.worker import run_lanes
 from src.browser.backends.chromium_backend import ChromiumBackend
 from src.notifications.email_service import EmailConfig
 from src.web.server import create_app
@@ -23,7 +23,7 @@ async def serve(port, check=False):
         )
     origin = f"http://127.0.0.1:{port}"
     os.environ.update(
-        AUTOBOT_STRICT_AUTH="1", AUTOBOT_REVIEWED_APPLY="1", AUTOBOT_DESKTOP_CODES="1"
+        AUTOBOT_REVIEWED_APPLY="1", AUTOBOT_DESKTOP_CODES="1"
     )
     if os.environ.get("AUTOBOT_GMAIL_ORIGIN", "").rstrip("/") not in ("", origin):
         print(
@@ -83,9 +83,7 @@ async def serve(port, check=False):
                 f"AutoBot is listening on {origin}. Processing authorized applications.",
                 flush=True,
             )
-            while browser.is_connected():
-                if not await work_once(browser):
-                    await asyncio.sleep(2)
+            await run_lanes(browser)
             raise SystemExit(
                 "Browser disconnected. Restart the local worker and check pending applications."
             )

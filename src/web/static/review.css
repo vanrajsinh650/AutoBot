@@ -28,6 +28,17 @@
 #auto-contact dt {color:var(--text-muted)}
 #auto-contact dd {margin:0}
 #auto-roles {padding-left:18px; line-height:1.6}
+.attention-box {border:1px solid var(--border); border-radius:12px; padding:16px; margin:16px 0; background:var(--surface)}
+.attention-card {border-top:1px solid var(--border); padding:14px 0; display:grid; gap:10px}
+.attention-card:first-child {border-top:0; padding-top:4px}
+.attention-meta {display:flex; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--text-muted)}
+.attention-actions {display:flex; flex-wrap:wrap; gap:8px}
+.onboarding-steps {display:grid; gap:16px}
+.ob-step {border-top:1px solid var(--border); padding-top:12px; display:grid; gap:8px}
+.ob-step:first-child {border-top:0; padding-top:0}
+.saved-answer-row {display:grid; gap:8px; padding:12px 0; border-top:1px solid var(--border)}
+.saved-answer-row:first-child {border-top:0}
+.saved-answer-controls {display:flex; flex-wrap:wrap; gap:8px; align-items:center}
 #auto-roles a {color:var(--primary); text-decoration:underline}
 #auto-form .batch-confirm {display:flex; gap:10px; align-items:flex-start; font-weight:600}
 .auto-actions,.mail-actions {display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end}
@@ -36,3 +47,17 @@
 #mailbox-panel .panel-head>div:first-child {flex:1 1 320px}
 #mail-result:not(:empty) {margin-top:12px; font-size:14px}
 @media(max-width:650px){.mail-actions {justify-content:flex-start}}
+
+.daily-progress {display:grid; gap:8px; padding:14px 0; font-size:14px}
+.daily-progress label {font-weight:600}
+.daily-progress progress {width:100%; height:10px; accent-color:var(--primary)}
+.daily-progress span {color:var(--text-muted); line-height:1.5}
+#screening-common, #screening-cities { margin-block: 16px; align-items: end }
+.screening-cities summary { cursor: pointer; padding-block: 12px; font-weight: 600 }
+.review-fields .remember-choice { display: flex; align-items: center; font-size: 13px }
+.queue-tools {display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:12px 0}
+.queue-group {border-block-start:1px solid var(--border); font-size:14px; overflow-wrap:anywhere}
+.queue-group summary {cursor:pointer; padding-block:12px; font-weight:600}
+.queue-group p {margin:6px 0; line-height:1.5}
+#question-groups label {display:block; padding-block:8px}
+#question-groups .input, #question-groups .select {width:min(100%,440px)}

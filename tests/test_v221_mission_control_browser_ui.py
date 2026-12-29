@@ -19,6 +19,7 @@ from src.storage.auth import create_user
 from src.storage.db import get_db_connection, init_db
 from src.web.routes import _SYSTEM_BROWSER_HEALTH, execution_manager
 from src.web.server import create_app
+from src.storage.auth import create_session
 
 
 @pytest_asyncio.fixture
@@ -46,7 +47,8 @@ async def client():
 @pytest.mark.asyncio
 async def test_browser_health_endpoint_defaults_to_chromium(client: TestClient):
     """Verify /api/browser/health returns Chromium by default and Obscura disabled."""
-    resp = await client.get("/api/browser/health")
+    headers = {"Authorization": "Bearer " + create_session(1, "default@autobot.local")}
+    resp = await client.get("/api/browser/health", headers=headers)
     assert resp.status == 200
     data = await resp.json()
 
@@ -67,7 +69,8 @@ async def test_browser_health_endpoint_defaults_to_chromium(client: TestClient):
 @pytest.mark.asyncio
 async def test_status_endpoint_incorporates_browser_health(client: TestClient):
     """Verify /api/status includes nested browser_health dictionary."""
-    resp = await client.get("/api/status")
+    headers = {"Authorization": "Bearer " + create_session(1, "default@autobot.local")}
+    resp = await client.get("/api/status", headers=headers)
     assert resp.status == 200
     data = await resp.json()
 

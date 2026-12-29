@@ -14,7 +14,8 @@ from src.storage.db import (
 
 
 @pytest_asyncio.fixture
-async def client():
+async def client(monkeypatch):
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
     app = create_app()
     server = TestServer(app)
     c = TestClient(server)

@@ -121,7 +121,7 @@ def test_answer_question_with_groq_heuristics():
     assert ans3 == "Yes"
 
 
-def test_safe_id_selector_and_real_candidate_profile():
+def test_safe_id_selector_and_real_candidate_profile(sample_resume):
     """Verify UUIDs starting with digits and bracketed IDs produce valid attribute selectors."""
     from src.browser.external_apply_actuator import _safe_id_selector, load_candidate_profile_info
 
@@ -130,6 +130,6 @@ def test_safe_id_selector_and_real_candidate_profile():
     assert _safe_id_selector("question_17772254008[]") == '[id="question_17772254008[]"]'
 
     info = load_candidate_profile_info()
-    assert "Vanraj" in info["full_name"]
-    assert "Gokul" in info["university"]
+    assert "Taylor" in info["full_name"]
+    assert "Sample University" in info["university"]
     assert "BCA" in info["degree"] or "Computer Applications" in info["degree"]

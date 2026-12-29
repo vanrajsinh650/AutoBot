@@ -190,7 +190,9 @@ def load_candidate_profile_info(
         combined_edu = f"{inst} {details_text} {raw_edu}".strip()
 
         # Degree / Major extraction
-        deg_line = inst if any(k in inst.lower() for k in ("bachelor", "master", "phd", "b.tech", "bca", "b.sc", "m.tech", "mca", "diploma", "degree")) else ""
+        deg_line = str(first_edu.get("degree") or "").strip() or (
+            inst if any(k in inst.lower() for k in ("bachelor", "master", "phd", "b.tech", "bca", "b.sc", "m.tech", "mca", "diploma", "degree")) else ""
+        )
         if deg_line:
             clean_deg = re.split(r"\b(?:19|20)\d{2}\b", deg_line)[0].strip(" -–|,")
             if clean_deg:

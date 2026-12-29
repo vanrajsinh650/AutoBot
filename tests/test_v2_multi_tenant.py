@@ -61,12 +61,14 @@ def test_secure_password_hashing():
 
 def test_session_token_lifecycle():
     """Test session creation, validation, and revocation."""
-    token = create_session(user_id=42, email="bob@test.com", ttl_hours=24)
+    ok, uid, _ = create_user("bob@test.com", "session-test")
+    assert ok
+    token = create_session(user_id=uid, email="bob@test.com", ttl_hours=24)
     assert isinstance(token, str) and len(token) > 20
 
     session = validate_session(token)
     assert session is not None
-    assert session["user_id"] == 42
+    assert session["user_id"] == uid
     assert session["email"] == "bob@test.com"
 
     # Invalid token

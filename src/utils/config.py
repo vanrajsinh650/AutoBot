@@ -135,11 +135,23 @@ class EnvSettings(BaseSettings):
     anthropic_base_url:   str = ""
     groq_api_key:         str = ""
     groq_base_url:        str = "https://api.groq.com/openai/v1"
-    groq_model:           str = "openai/gpt-oss-120b"
+    groq_model:           str = "openai/gpt-oss-20b"
+    groq_fallback_model:  str = "openai/gpt-oss-120b"
+    groq_daily_budget:    int = 500
+    groq_rpm_limit:       int = 30
     llm_provider:         str = "openai"       # openai | gemini | anthropic | groq
     llm_model:            str = "gpt-4o"
     embeddings_provider:  str = "openai"       # openai | gemini | local
     embeddings_model:     str = "text-embedding-3-small"
+
+    # Managed Cloud Browsers & Service Auth
+    cloudflare_account_id:      str = ""
+    cloudflare_api_token:       str = ""
+    cloudflare_browser_run_url: str = ""
+    browserbase_api_key:        str = ""
+    browserbase_project_id:     str = ""
+    autobot_service_token:      str = ""
+    database_url:               str = ""
 
     # Qdrant
     qdrant_url:        str = "http://localhost:6333"

@@ -5,6 +5,7 @@ SSRF validation, refresh intervals, health tracking, and concurrency limits.
 """
 
 import asyncio
+import random
 import sqlite3
 from datetime import datetime
 from typing import Any
@@ -177,7 +178,7 @@ class BoardRegistry:
     def get_due_boards_batch(self, limit: int = 20) -> list[JobSourceConfig]:
         """
         SQL-level bounded priority fetch for due boards across large registries (100k+ boards).
-        Reserves ~20% slots for oldest overdue boards to prevent permanent starvation of low-tier boards.
+        Reserve a tenth each for unvisited and overdue boards when the budget permits.
         """
         now_iso = datetime.now().isoformat()
         safe_limit = max(1, int(limit or 20))
@@ -211,6 +212,10 @@ class BoardRegistry:
             )
 
         with get_db_connection(self.db_path) as conn:
+            new_rows = conn.execute("""
+                SELECT * FROM job_sources WHERE is_active=1 AND status!='paused'
+                AND coalesce(last_synced_at,'')='' AND coalesce(next_sync_at,'')<=?
+                ORDER BY failure_count,id LIMIT ?""",(now_iso,safe_limit//10)).fetchall()
             prio_rows = conn.execute(
                 """
                 SELECT * FROM job_sources
@@ -247,7 +252,7 @@ class BoardRegistry:
 
         seen: set[tuple[str, str]] = set()
         out: list[JobSourceConfig] = []
-        for r in list(prio_rows) + list(aging_rows):
+        for r in list(new_rows) + list(prio_rows[:max(0,prio_slots-len(new_rows))]) + list(aging_rows) + list(prio_rows):
             cfg = _row_to_cfg(r)
             k = (cfg.source_type.value, cfg.board_token_or_slug)
             if k not in seen:
@@ -427,7 +432,7 @@ class BoardRegistry:
                 streak = prev_streak + 1
                 interval = min(604800, 259200 * (2 ** min(streak - 2, 2)))
 
-            next_sync = datetime.fromtimestamp(now.timestamp() + interval).isoformat()
+            next_sync = datetime.fromtimestamp(now.timestamp() + interval + random.uniform(0,min(30,interval/20))).isoformat()
 
             conn.execute(
                 """
@@ -578,7 +583,7 @@ class BoardRegistry:
         """Get or create concurrency semaphore for source type."""
         key = source_type.lower().strip()
         if key in ("greenhouse", "lever", "ashby", "smartrecruiters", "workable", "personio", "recruitee", "teamtailor", "pinpoint"):
-            limit = max(6, limit)
+            limit = min(2, limit)
         if key not in self._semaphores:
             self._semaphores[key] = asyncio.Semaphore(max(1, limit))
         return self._semaphores[key]

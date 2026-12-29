@@ -137,6 +137,7 @@ async def test_search_preserves_canonical_screening_answers(dashboard, experienc
     await page.locator("#btn-search-chrome").click()
     await expect(page.locator("#launch-years-exp")).to_have_value(experience)
     await expect(page.locator("#launch-sponsorship")).to_have_value("true")
+    await page.fill("#search-modal-location", "Pune")
     async with page.expect_request("**/api/search/live") as pending:
         await page.locator("#search-modal-submit-btn").click()
     answers = (await pending.value).post_data_json["answers"]

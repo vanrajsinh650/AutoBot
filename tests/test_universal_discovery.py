@@ -475,6 +475,7 @@ async def test_phase_3_4_6_connectors_manifest_and_reversible_merge(tmp_path):
 
 @pytest.mark.asyncio
 async def test_dashboard_universal_discovery_routes(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
     db_path = str(tmp_path / "web_test.db")
     monkeypatch.setenv("AUTOBOT_DB_PATH", db_path)
     monkeypatch.setenv("AUTOBOT_DISABLE_SCHEDULER", "1")

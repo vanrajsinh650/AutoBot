@@ -269,7 +269,9 @@ def expand_candidate_keywords(
 
     workplace_pref = str(prefs.get("work_arrangement", "remote")).lower().strip()
     workplace_filters = [workplace_pref]
-    if workplace_pref == "remote":
+    if workplace_pref == "any":
+        workplace_filters = ["remote", "hybrid", "on-site"]
+    elif workplace_pref == "remote":
         workplace_filters.append("hybrid")  # allow hybrid consideration
 
     # Prioritize: core target roles and primary skills first, then synonyms, then other expanded terms
@@ -325,8 +327,8 @@ def search_personalized_jobs(
 
     with get_db_connection(db_file) as conn:
         # Build query
-        query = "SELECT * FROM jobs WHERE 1=1"
-        params: List[Any] = []
+        query = "SELECT * FROM jobs WHERE (owner_user_id IS NULL OR owner_user_id = ?) AND status != 'private_unassigned'"
+        params: List[Any] = [user_id]
 
         # 1. Status filter (defaults to active, strictly suppresses expired and stale listings)
         if status_filter != "all":
@@ -349,7 +351,7 @@ def search_personalized_jobs(
             query += f" AND ({' OR '.join(country_clauses)})"
 
         # 4. Workplace filter
-        if "remote" in expansion.workplace_filters:
+        if "remote" in expansion.workplace_filters and "on-site" not in expansion.workplace_filters:
             query += " AND (is_remote = 1 OR workplace_type IN ('remote', 'hybrid'))"
 
         # 5. Keywords matching using boundary-aware regex to prevent substring false positives

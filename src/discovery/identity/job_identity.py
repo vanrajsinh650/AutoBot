@@ -4,6 +4,7 @@ Job identity extraction and zero-AI fuzzy/shingle duplicate similarity helpers.
 
 from difflib import SequenceMatcher
 import hashlib
+from urllib.parse import urlsplit
 import re
 
 from src.discovery.identity.url_normalizer import normalize_job_url
@@ -26,6 +27,10 @@ def build_job_identities(
     identities: list[tuple[str, str]] = []
     prov = (ats_provider or "custom_website").strip().lower()
     tenant = (ats_tenant or "default").strip().lower()
+
+    host = urlsplit(apply_url or job_url or "").hostname
+    if host in {"jobs.eu.lever.co", "job-boards.eu.greenhouse.io", "boards.eu.greenhouse.io", "job-boards.anz.greenhouse.io"}:
+        tenant = host.split(".")[1] + ":" + tenant
 
     if ats_job_id:
         identities.append((f"ats:{prov}:{tenant}", str(ats_job_id).strip()))

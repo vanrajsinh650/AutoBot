@@ -99,10 +99,11 @@ async def apply_to_portals(
                                a.url AS app_url, a.notes AS app_notes, a.match_score AS app_match_score
                         FROM jobs j
                         LEFT JOIN applications a ON (a.job_id = j.stable_id OR a.job_id = CAST(j.id AS TEXT))
-                        WHERE j.id = ?
+                            AND a.user_id = ?
+                        WHERE (j.owner_user_id IS NULL OR j.owner_user_id = ?) AND j.status != 'private_unassigned' AND j.id = ?
                         LIMIT 1
                         """,
-                        (int(jid),),
+                        (user_id, user_id, int(jid)),
                     ).fetchone()
                 else:
                     row = conn.execute(
@@ -111,10 +112,11 @@ async def apply_to_portals(
                                a.url AS app_url, a.notes AS app_notes, a.match_score AS app_match_score
                         FROM jobs j
                         LEFT JOIN applications a ON (a.job_id = j.stable_id OR a.job_id = CAST(j.id AS TEXT))
-                        WHERE j.stable_id = ? OR j.id = ?
+                            AND a.user_id = ?
+                        WHERE (j.owner_user_id IS NULL OR j.owner_user_id = ?) AND j.status != 'private_unassigned' AND (j.stable_id = ? OR j.id = ?)
                         LIMIT 1
                         """,
-                        (str(jid), str(jid)),
+                        (user_id, user_id, str(jid), str(jid)),
                     ).fetchone()
 
                 if row:
@@ -122,8 +124,8 @@ async def apply_to_portals(
                 else:
                     # Check if row is directly in applications table
                     app_row = conn.execute(
-                        "SELECT * FROM applications WHERE id = ? OR job_id = ? LIMIT 1",
-                        (str(jid), str(jid)),
+                        "SELECT * FROM applications WHERE user_id = ? AND (id = ? OR job_id = ?) LIMIT 1",
+                        (user_id, str(jid), str(jid)),
                     ).fetchone()
                     if app_row:
                         app_dict = dict(app_row)

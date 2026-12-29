@@ -14,7 +14,7 @@ from src.storage.db import get_db_connection
 
 
 async def get_job_alerts_handler(request: web.Request) -> web.Response:
-    return web.json_response(list_alerts_and_notifications())
+    return web.json_response(list_alerts_and_notifications(user_id=get_current_user_id(request)))
 
 
 async def create_job_alert_handler(request: web.Request) -> web.Response:
@@ -28,6 +28,7 @@ async def create_job_alert_handler(request: web.Request) -> web.Response:
     if not keywords and not country and not ats_provider:
         return web.json_response({"error": "Enter keywords or a country before creating an alert."}, status=400)
     res = create_job_alert(
+        user_id=get_current_user_id(request),
         name=str(data.get("name") or ""),
         keywords=keywords,
         country=country,
@@ -42,9 +43,9 @@ async def create_job_alert_handler(request: web.Request) -> web.Response:
 
 async def evaluate_job_alerts_handler(request: web.Request) -> web.Response:
     with get_db_connection() as conn:
-        added = evaluate_alerts(conn)
+        added = evaluate_alerts(conn, user_id=get_current_user_id(request))
         conn.commit()
-    res = list_alerts_and_notifications()
+    res = list_alerts_and_notifications(user_id=get_current_user_id(request))
     res["new_notifications"] = added
     return web.json_response(res)
 

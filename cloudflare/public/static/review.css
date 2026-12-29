@@ -1,0 +1,63 @@
+#account-dialog {
+  margin:auto; width:min(420px,92vw); color:var(--text); background:var(--surface);
+  border:1px solid var(--border); border-radius:14px; padding:26px;
+}
+#account-dialog::backdrop {background:rgba(8,31,23,.72)}
+#account-form, #account-form label,.review-fields label {display:grid; gap:8px; min-width:0}
+#account-form {gap:16px}
+#account-error {color:var(--danger)}
+#review-queue {margin-bottom:20px; scroll-margin:20px}
+#review-rows details {border-top:1px solid var(--border); padding:14px 0; overflow-wrap:anywhere}
+#review-rows summary {font-weight:600; cursor:pointer; font-size:15px}
+#review-rows details[open] summary {color:var(--primary)}
+#review-rows p,#pipeline-note {font-size:14px; margin:10px 0; color:var(--text-muted)}
+#review-rows a {display:inline-block; color:var(--primary); text-decoration:underline; margin:8px 18px 8px 0}
+.review-fields {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,265px),1fr)); gap:16px; padding:16px 0}
+.review-fields label {align-content:end; font-size:14px; overflow-wrap:anywhere}
+.review-fields .review-confirm {display:flex; align-items:flex-start; grid-column:1/-1; padding:14px; background:var(--primary-subtle)}
+.review-confirm input {width:18px; height:18px; flex-shrink:0; accent-color:var(--primary)}
+.review-fields :is(input:not([type=checkbox]),textarea,select) {width:100%; max-width:100%; min-height:42px}
+#portal-pages {display:flex; gap:12px; align-items:center; justify-content:center; margin-top:20px}
+#view-apply-portals .batch-bar {flex-wrap:wrap}
+#view-apply-portals .portal-card-foot {flex-wrap:wrap}
+#auto-dialog {margin:auto; width:min(560px,94vw); max-height:88dvh; overflow:auto; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:18px; padding:clamp(16px,4vw,28px)}
+#auto-dialog::backdrop {background:rgb(8 31 23 / 70%)}
+#auto-form {display:grid; gap:16px; overflow-wrap:anywhere}
+#auto-form h2 {font-size:21px}
+#auto-contact {display:grid; grid-template-columns:auto minmax(0,1fr); gap:5px 16px; font-size:14px}
+#auto-contact dt {color:var(--text-muted)}
+#auto-contact dd {margin:0}
+#auto-roles {padding-left:18px; line-height:1.6}
+.attention-box {border:1px solid var(--border); border-radius:12px; padding:16px; margin:16px 0; background:var(--surface)}
+.attention-card {border-top:1px solid var(--border); padding:14px 0; display:grid; gap:10px}
+.attention-card:first-child {border-top:0; padding-top:4px}
+.attention-meta {display:flex; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--text-muted)}
+.attention-actions {display:flex; flex-wrap:wrap; gap:8px}
+.onboarding-steps {display:grid; gap:16px}
+.ob-step {border-top:1px solid var(--border); padding-top:12px; display:grid; gap:8px}
+.ob-step:first-child {border-top:0; padding-top:0}
+.saved-answer-row {display:grid; gap:8px; padding:12px 0; border-top:1px solid var(--border)}
+.saved-answer-row:first-child {border-top:0}
+.saved-answer-controls {display:flex; flex-wrap:wrap; gap:8px; align-items:center}
+#auto-roles a {color:var(--primary); text-decoration:underline}
+#auto-form .batch-confirm {display:flex; gap:10px; align-items:flex-start; font-weight:600}
+.auto-actions,.mail-actions {display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end}
+#mailbox-panel {margin-bottom:18px}
+#mailbox-panel .panel-head {flex-wrap:wrap; gap:14px; margin-bottom:0}
+#mailbox-panel .panel-head>div:first-child {flex:1 1 320px}
+#mail-result:not(:empty) {margin-top:12px; font-size:14px}
+@media(max-width:650px){.mail-actions {justify-content:flex-start}}
+
+.daily-progress {display:grid; gap:8px; padding:14px 0; font-size:14px}
+.daily-progress label {font-weight:600}
+.daily-progress progress {width:100%; height:10px; accent-color:var(--primary)}
+.daily-progress span {color:var(--text-muted); line-height:1.5}
+#screening-common, #screening-cities { margin-block: 16px; align-items: end }
+.screening-cities summary { cursor: pointer; padding-block: 12px; font-weight: 600 }
+.review-fields .remember-choice { display: flex; align-items: center; font-size: 13px }
+.queue-tools {display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:12px 0}
+.queue-group {border-block-start:1px solid var(--border); font-size:14px; overflow-wrap:anywhere}
+.queue-group summary {cursor:pointer; padding-block:12px; font-weight:600}
+.queue-group p {margin:6px 0; line-height:1.5}
+#question-groups label {display:block; padding-block:8px}
+#question-groups .input, #question-groups .select {width:min(100%,440px)}

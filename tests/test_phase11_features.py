@@ -151,7 +151,7 @@ async def test_webhooks_hmac_changedetection_and_ats(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOBOT_DB_PATH", db)
     init_db(db)
     monkeypatch.setenv("AUTOBOT_WEBHOOK_SECRET", "top_secret_wh_123")
-    monkeypatch.delenv("AUTOBOT_STRICT_AUTH", raising=False)
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
 
     app = create_app()
     async with aiohttp.test_utils.TestClient(aiohttp.test_utils.TestServer(app)) as client:

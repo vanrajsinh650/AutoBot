@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
+import time
 import uuid
 from datetime import datetime
 
@@ -20,6 +22,8 @@ from src.storage.db import (
     get_job_preferences,
     get_resume_evidence,
     init_db,
+    invalidate_pending_approvals,
+    sync_profile_facts,
     write_profile,
 )
 from src.utils.logger import logger
@@ -88,6 +92,12 @@ def store_resume(uid, path, filename, *, discover=True):
             (uid, filename, str(path), digest, json.dumps(profile), now),
         ).lastrowid
         write_profile(conn, uid, profile)
+        changed_facts = sync_profile_facts(conn, uid, version, profile.get("facts") or [])
+        invalidated = 0
+        if changed_facts:
+            invalidated = invalidate_pending_approvals(
+                conn, uid, reason="resume_updated", detail="New resume changed profile facts. Review again."
+            )
         conn.executemany(
             """
             INSERT INTO resume_evidence(user_id,resume_version_id,section,content,metadata,created_at)
@@ -102,6 +112,8 @@ def store_resume(uid, path, filename, *, discover=True):
     return {
         "version": version,
         "structured_data": profile,
+        "changed_facts": changed_facts,
+        "invalidated_approvals": invalidated,
         "chunks_count": len(chunks),
         "sections": sorted({c.section.value for c in chunks}),
     }
@@ -134,17 +146,19 @@ SOURCES = (
 def score_batch(run, source, cursor, context):
     table, prefix, key, revision, active, extra = source
     uid, gen = run["user_id"], run["generation"]
+    scope = "AND (b.owner_user_id IS NULL OR b.owner_user_id = ?)" if table == "jobs" else ""
+    params = (cursor, uid, uid, gen) if scope else (cursor, uid, gen)
     with get_db_connection() as conn:
         rows = conn.execute(
             f"""
             SELECT b.rowid AS seq, '{prefix}'||{key} AS k,{revision} AS rev,title,description,
                 location,country,employment_type,{extra}
-            FROM {table} b WHERE b.rowid < ? AND {active}
+            FROM {table} b WHERE b.rowid < ? AND {active} {scope}
             AND NOT EXISTS (SELECT 1 FROM job_matches m WHERE m.user_id=? AND m.generation=?
                 AND m.job_key='{prefix}'||b.{key} AND m.revision={revision})
-            ORDER BY b.rowid DESC LIMIT 150
+            ORDER BY b.rowid DESC LIMIT 600
         """,
-            (cursor, uid, gen),
+            params,
         ).fetchall()
     if not rows:
         return None
@@ -182,17 +196,31 @@ def score_batch(run, source, cursor, context):
                 row["ats_provider"],
             )
         )
-    with get_db_connection() as conn:
-        if not conn.execute(
-            """UPDATE search_runs SET scored=scored+?,updated=unixepoch()
-            WHERE user_id=? AND generation=? AND state='scoring'""",
-            (len(rows), uid, gen),
-        ).rowcount:
-            return None
-        conn.executemany(
-            "INSERT OR REPLACE INTO job_matches VALUES(?,?,?,?,?,?,?)", results
-        )
+    if not _save_scores(uid, gen, results):
+        return None
     return rows[-1]["seq"]
+
+
+def _save_scores(uid, gen, results):
+    """Retry a rolled-back local write only. Never repeat discovery or dispatch."""
+    for attempt in range(4):
+        try:
+            with get_db_connection() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if not conn.execute(
+                    """UPDATE search_runs SET scored=scored+?,updated=unixepoch()
+                    WHERE user_id=? AND generation=? AND state='scoring'""",
+                    (len(results), uid, gen),
+                ).rowcount:
+                    return False
+                conn.executemany(
+                    "INSERT OR REPLACE INTO job_matches VALUES(?,?,?,?,?,?,?)", results
+                )
+            return True
+        except sqlite3.OperationalError as exc:
+            if attempt == 3 or "locked" not in str(exc).lower():
+                raise
+            time.sleep(0.25 * 2**attempt)
 
 
 def claim_search():
@@ -268,6 +296,9 @@ async def search_loop():
 
 
 async def background_search(app):
+    if os.getenv("AUTOBOT_FRONTEND_ONLY") == "1":
+        yield
+        return
     from src.discovery.sources.manifest import sync_manifest_to_db
 
     def setup():
@@ -284,7 +315,7 @@ async def background_search(app):
                 enqueue(conn, row[0])
 
     await asyncio.to_thread(setup)
-    if os.getenv("AUTOBOT_FRONTEND_ONLY") == "1" or os.getenv("PYTEST_CURRENT_TEST"):
+    if os.getenv("PYTEST_CURRENT_TEST"):
         yield
         return
     task = asyncio.create_task(search_loop())
@@ -310,9 +341,15 @@ def ranked_portals(conn, uid, threshold, category, platform, search, limit, offs
         + BOARD_JOIN
         + """
         WHERE m.user_id=? AND m.generation=? AND m.score>=? AND m.eligibility!='ineligible'
+          AND (coalesce(c.expires_at,'')='' or julianday(c.expires_at)>julianday('now'))
+          AND (coalesce(c.posted_at,'')='' OR julianday(c.posted_at)<=julianday('now'))
+          AND NOT EXISTS (SELECT 1 FROM dispatch_policy dp WHERE dp.user_id=m.user_id
+            AND dp.window_hours IS NOT NULL AND (coalesce(c.publication_precision,'')!='instant'
+              OR julianday(c.posted_at) IS NULL OR julianday(c.posted_at)<julianday('now')-dp.window_hours/24.0))
           AND ((c.job_status='OPEN' AND c.application_status IN ('FORM_VERIFIED','FORM_EMBEDDED','AUTH_REQUIRED','SESSION_REQUIRED')
                 AND c.updated_at=m.revision)
-            OR (j.status='active' AND coalesce(j.source_updated_at,'')||j.created_at=m.revision
+            OR (j.status='active' AND (j.owner_user_id IS NULL OR j.owner_user_id=m.user_id)
+                AND coalesce(j.source_updated_at,'')||j.created_at=m.revision
                 AND NOT EXISTS(SELECT 1 FROM canonical_jobs WHERE legacy_job_id=j.id)))
     """
     )
@@ -344,20 +381,45 @@ def ranked_portals(conn, uid, threshold, category, platform, search, limit, offs
     limit = min(100, limit or 50)
     rows = conn.execute(
         """
-        SELECT m.job_key AS id,coalesce(j.stable_id,m.job_key) AS stable_id,m.provider AS platform,
+        SELECT c.posted_at,c.publication_precision,c.publication_source,m.job_key AS id,coalesce(j.stable_id,m.job_key) AS stable_id,m.provider AS platform,
           coalesce(c.title,j.title) AS title,coalesce(co.canonical_name,j.company,c.ats_tenant) AS company,
           coalesce(c.description,j.description) AS description,coalesce(c.location,j.location) AS location,
           coalesce(nullif(c.apply_url,''),c.job_url,j.application_url) AS apply_url,
           c.ats_tenant,c.ats_job_id,b.board_url,c.application_status AS form_status,m.score/100.0 AS match_score,m.eligibility
         """
         + where
-        + " ORDER BY m.score DESC,m.job_key LIMIT ? OFFSET ?",
+        + """ ORDER BY cast(m.score/10 as integer) DESC,
+          CASE WHEN c.publication_precision='instant' AND coalesce(c.posted_at,'')!='' THEN
+            CASE
+              WHEN julianday(c.posted_at)>=julianday('now')-1.0/24 THEN 0
+              WHEN julianday(c.posted_at)>=julianday('now')-6.0/24 THEN 1
+              WHEN julianday(c.posted_at)>=julianday('now')-1.0 THEN 2
+              WHEN julianday(c.posted_at)>=julianday('now')-3.0 THEN 3
+              WHEN julianday(c.posted_at)>=julianday('now')-7.0 THEN 4
+              ELSE 5
+            END
+          ELSE 6 END,
+          m.eligibility='eligible' DESC, c.application_status='FORM_VERIFIED' DESC,
+          m.score DESC,c.first_seen_at,m.job_key LIMIT ? OFFSET ?""",
         [*params, limit + 1, offset],
     ).fetchall()
 
     jobs = []
+    # Fetch tracker and queue state once per page, scoped to the same candidate.
+    keys = [r["stable_id"] for r in rows[:limit]]
+    placeholders = ",".join("?" for _ in keys)
+    tracked = {r["job_id"]: r for r in conn.execute(
+        f"SELECT job_id,status,proof_screenshot FROM applications WHERE user_id=? AND job_id IN ({placeholders})",
+        (uid, *keys),
+    )}
+    queued = {r[0] for r in conn.execute(
+        f"SELECT job_key FROM application_queue WHERE user_id=? AND state!='manual' AND job_key IN ({placeholders})",
+        (uid, *keys),
+    )}
     for row in rows[:limit]:
+        from src.discovery.verification.freshness_intl import publication_bucket
         job = dict(row)
+        job["freshness"] = publication_bucket(job["posted_at"], job["publication_precision"])
         link = job["apply_url"] or ""
         if link.startswith(("https://", "http://")):
             if "linkedin.com/" in link:
@@ -376,13 +438,13 @@ def ranked_portals(conn, uid, threshold, category, platform, search, limit, offs
             and job["form_status"] == "FORM_VERIFIED"
             and bool(destination)
         )
-        tracker = conn.execute(
-            """SELECT status,proof_screenshot FROM applications
-            WHERE user_id=? AND job_id=?""",
-            (uid, job["stable_id"]),
-        ).fetchone()
+        tracker = tracked.get(job["stable_id"])
         if tracker:
-            job.update(dict(tracker))
+            job.update(status=tracker["status"], proof_screenshot=tracker["proof_screenshot"])
+        if job["id"] in queued or job.get("status") in {
+            "applied", "submitted", "interview", "offer", "rejected", "applying"
+        }:
+            job["can_queue"] = False
         jobs.append(job)
     return {
         "jobs": jobs,

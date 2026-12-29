@@ -15,8 +15,9 @@ from src.web.server import create_app
 
 
 @pytest_asyncio.fixture
-async def client():
-    """Create test client for aiohttp web server."""
+async def client(monkeypatch):
+    """Exercise the explicit local dashboard mode."""
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
     app = create_app()
     server = TestServer(app)
     c = TestClient(server)
@@ -60,7 +61,7 @@ async def test_static_assets(client: TestClient):
 
 
 @pytest.mark.asyncio
-async def test_api_status(client: TestClient):
+async def test_api_status(client: TestClient, sample_resume):
     """Verify /api/status telemetry endpoint."""
     resp = await client.get("/api/status")
     assert resp.status == 200
@@ -158,7 +159,7 @@ async def test_api_config_get_and_save(client: TestClient, auth_headers: dict, t
 
 
 @pytest.mark.asyncio
-async def test_api_profile(client: TestClient, auth_headers: dict):
+async def test_api_profile(client: TestClient, auth_headers: dict, sample_resume):
     """Verify /api/profile parses resume sections and chunks."""
     resp = await client.get("/api/profile", headers=auth_headers)
     assert resp.status == 200

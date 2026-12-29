@@ -339,7 +339,7 @@ async def test_soft_challenge_terms_in_job_description_do_not_false_trigger():
         await actuator.check_security_challenges(page_blocked)
 
 
-def test_strict_resume_only_provenance_no_hardcoded_personal_defaults(tmp_path):
+def test_strict_resume_only_provenance_no_hardcoded_personal_defaults(tmp_path,sample_resume):
     """Profile extraction must strictly read the user's resume + DB without hardcoding another person's details."""
     from reportlab.lib.pagesizes import letter
     from reportlab.pdfgen import canvas
@@ -369,10 +369,10 @@ def test_strict_resume_only_provenance_no_hardcoded_personal_defaults(tmp_path):
     assert alice_info["graduation_year"] == ""
 
     real_info = load_candidate_profile_info(user_id=1)
-    assert real_info["first_name"] == "Vanraj"
-    assert real_info["last_name"] == "Solanki"
-    assert real_info["linkedin"] == "https://www.linkedin.com/in/vanraj-s-5b5010336/"
-    assert real_info["github"] == "https://github.com/vanrajsinh650"
+    assert real_info["first_name"] == "Taylor"
+    assert real_info["last_name"] == "Sample"
+    assert real_info["linkedin"] == "https://www.linkedin.com/in/test-profile-example/"
+    assert real_info["github"] == "https://github.com/example-test-profile"
     assert real_info["location"] == "Gujarat, India"
     assert real_info["street_address"] == ""
     assert real_info["postal_code"] == ""

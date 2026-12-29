@@ -321,3 +321,36 @@ def extract_international_eligibility(
         "salary_currency": salary_currency,
         "language_code": lang,
     }
+
+def publication_bucket(raw, precision, now=None):
+    """Use only explicitly sourced instants for rolling windows."""
+    stamp = parse_iso_timestamp(raw)
+    if not stamp:
+        return "unknown"
+    age = (datetime.fromisoformat(parse_iso_timestamp(now or utc_now_iso()))
+           - datetime.fromisoformat(stamp)).total_seconds()
+    if age < 0:
+        return "future"
+    if precision == "date":
+        return "date_only"
+    if precision != "instant":
+        return "unknown"
+    return "last_hour" if age <= 3600 else "day" if age <= 86400 else "older"
+
+
+def publication_origin(metadata, stamp):
+    for key in ("first_published", "publishedAt", "datePosted", "published_at", "published_date", "publicationDate"):
+        raw = metadata.get(key)
+        if not raw or not stamp or parse_iso_timestamp(raw) != stamp:
+            continue
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(raw)):
+            return key, "date"
+        if re.fullmatch(r"\d{10}|\d{13}", str(raw)):
+            return key, "instant"
+        try:
+            dt = datetime.fromisoformat(str(raw))
+            if dt.tzinfo and ":" in str(raw):
+                return key, "instant"
+        except ValueError:
+            continue
+    return "", "unknown"

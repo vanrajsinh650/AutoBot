@@ -203,7 +203,6 @@ class DiscoveryOrchestrator:
                 or cand.metadata.get("publication_date")
                 or cand.metadata.get("published_at")
                 or cand.metadata.get("publishedAt")
-                or cand.metadata.get("created_at")
                 or cand.metadata.get("openingDate")
                 or ""
             )
@@ -467,8 +466,12 @@ class DiscoveryOrchestrator:
         now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
         now_utc_iso = now_dt.isoformat(timespec="seconds")
         mode = (freshness_mode or "").strip().lower()
+        where_clauses.append("(cj.posted_at = '' OR cj.posted_at <= ?)")
+        params.append(now_utc_iso)
         if mode == "unknown":
-            where_clauses.append("cj.posted_at = ''")
+            where_clauses.append("(cj.posted_at = '' OR coalesce(cj.publication_precision,'') NOT IN ('instant','date'))")
+        elif mode == "date_only":
+            where_clauses.append("cj.publication_precision='date'")
         elif mode == "older":
             cutoff_30d = (now_dt - timedelta(days=30)).isoformat(timespec="seconds")
             where_clauses.append("cj.posted_at != '' AND cj.posted_at < ?")
@@ -487,6 +490,8 @@ class DiscoveryOrchestrator:
             cutoff_iso = (now_dt - timedelta(hours=freshness_hours)).isoformat(timespec="seconds")
             where_clauses.append("cj.posted_at != '' AND cj.posted_at >= ?")
             params.append(cutoff_iso)
+            if freshness_hours <= 1:
+                where_clauses.append("cj.publication_precision='instant'")
 
         if not include_older_than_30d and mode not in ("older", "all", "unknown") and not mode.startswith("appeared"):
             cutoff_30d = (now_dt - timedelta(days=30)).isoformat(timespec="seconds")
@@ -550,7 +555,7 @@ class DiscoveryOrchestrator:
                        cj.posted_at, cj.first_seen_at, cj.last_seen_at, cj.last_verified_at,
                        cj.expires_at, cj.visa_sponsorship, cj.relocation_assistance,
                        cj.work_authorization, cj.remote_geo_restrictions, cj.international_eligible,
-                       cj.eligibility_evidence, cj.salary_text, cj.salary_currency, cj.language_code {match_column}
+                       cj.eligibility_evidence, cj.salary_text, cj.salary_currency, cj.language_code, cj.publication_precision, cj.publication_source {match_column}
                 FROM canonical_jobs cj
                 LEFT JOIN companies c ON c.id = cj.company_id
                 {match_join}
@@ -569,7 +574,7 @@ class DiscoveryOrchestrator:
             "posted_at", "first_seen_at", "last_seen_at", "last_verified_at",
             "expires_at", "visa_sponsorship", "relocation_assistance",
             "work_authorization", "remote_geo_restrictions", "international_eligible",
-            "eligibility_evidence", "salary_text", "salary_currency", "language_code",
+            "eligibility_evidence", "salary_text", "salary_currency", "language_code", "publication_precision", "publication_source",
         ]
         if match_user is not None:
             keys.append("match_score")
@@ -637,13 +642,13 @@ class DiscoveryOrchestrator:
             fresh_row = conn.execute(
                 """
                 SELECT
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN publication_precision='instant' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN posted_at != '' AND posted_at >= ? AND julianday(posted_at)<=julianday('now') THEN 1 ELSE 0 END),
                     SUM(CASE WHEN posted_at != '' AND posted_at < ? THEN 1 ELSE 0 END),
                     SUM(CASE WHEN posted_at = '' THEN 1 ELSE 0 END)
                 FROM canonical_jobs

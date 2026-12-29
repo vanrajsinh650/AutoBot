@@ -13,7 +13,7 @@ from tests import test_browser_ui_live as browser_checks
 @pytest.mark.asyncio
 @pytest.mark.parametrize("seed_jobs", [False, True], ids=["empty", "populated"])
 async def test_dashboard_with_real_backend(seed_jobs, monkeypatch, tmp_path):
-    monkeypatch.delenv("AUTOBOT_STRICT_AUTH", raising=False)
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
     monkeypatch.setenv("AUTOBOT_DISABLE_SCHEDULER", "1")
     monkeypatch.setenv("AUTOBOT_OFFLINE", "1")
     monkeypatch.setenv("AUTOBOT_STORAGE_BACKEND", "sqlite")

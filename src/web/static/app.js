@@ -31,6 +31,7 @@
       jobs: [],
       platforms: {},
       selected: new Set(),
+      batchSize: 25,
       loading: false,
     },
     canonical: {
@@ -226,8 +227,8 @@
 
     if (name === "applications") loadJobs();
     if (name === "apply-portals") loadPortals();
-    if (name === "profile") loadProfile();
-    if (name === "settings") { loadConfig(); loadLearnedQa(); }
+    if (name === "profile") { loadProfile(); loadProfileFacts(); }
+    if (name === "settings") { loadConfig(); loadLearnedQa(); loadModeSettings(); loadSavedAnswers(); }
     if (name === "discovery") { loadDiscoveryJobs(); loadSourceHealth(); loadKeywordExpansion(); loadUniversalDiscovery(); }
   }
 
@@ -539,7 +540,7 @@
           '<span class="badge ' + tier + '">' + pct + "% fit</span>" +
         "</div>" +
         '<div class="featured-role">' + escapeHtml(job.title) + "</div>" +
-        '<div class="featured-sub">' + escapeHtml(job.company) + " · " + escapeHtml(job.location || "Remote") + "</div>" +
+        '<div class="featured-sub">' + escapeHtml(job.company) + " · " + escapeHtml(job.location || "Location not specified") + "</div>" +
         '<div class="featured-actions">' +
           formHtml +
           (liUrl ? '<a class="btn btn-ghost btn-xs" href="' + escapeHtml(safeUrl(liUrl)) + '" target="_blank" rel="noopener noreferrer">LinkedIn</a>' : "") +
@@ -584,7 +585,7 @@
     if (asButton === false) {
       return '<span class="platform-badge ' + cls + '">' + inner + "</span>";
     }
-    const filterPlatform = easy ? "LinkedIn (Easy Apply)" : name;
+    const filterPlatform = job.platform || name;
     return (
       '<button type="button" class="platform-badge ' + cls + ' btn-filter-platform" data-platform="' + escapeHtml(filterPlatform) + '" title="Filter by ' + escapeHtml(name) + '">' +
         inner +
@@ -594,7 +595,7 @@
 
   function linkedinUrlFor(job) {
     const stableId = String(job.stable_id || job.id || "");
-    const digits = (stableId.match(/\d{6,15}/) || [])[0];
+    const digits = stableId.match(/^(?:linkedin[:_])?(\d{6,15})$/i)?.[1];
     if (job.linkedin_url) return job.linkedin_url;
     if (digits && (isEasyApply(job) || String(job.platform || "").toLowerCase().includes("linkedin") || String(job.source_name || "").toLowerCase().includes("linkedin"))) {
       return "https://www.linkedin.com/jobs/view/" + digits + "/";
@@ -661,8 +662,8 @@
 
   async function previewAutomatic() {
     const selected = state.portals.jobs.filter(j => state.portals.selected.has(String(j.id)));
-    if (!selected.length || selected.length > 10 || selected.some(j => !j.can_queue))
-      return toast("Select one to ten roles with a Review form button.", "warning");
+    if (!selected.length || selected.length > state.portals.batchSize || selected.some(j => !j.can_queue))
+      return toast("Select 1–" + state.portals.batchSize + " roles with a Review form button.", "warning");
     const button = $("#auto-selected");
     button.disabled = true;
     try {
@@ -699,16 +700,423 @@
     finally { button.disabled = false; }
   }
 
-  function renderQueue(tasks) {
+  let reviewCursor = "";
+  let reviewPages = [];
+  function queueUrl() {
+    return reviewEndpoint + (reviewCursor ? "?cursor=" + encodeURIComponent(reviewCursor) : "");
+  }
+  async function reviewControl(body, onSuccess) {
+    try {
+      const result = await post(queueUrl(), body);
+      onSuccess?.();
+      renderQueue(result);
+    } catch (error) { toast(friendlyError(error), "error"); }
+  }
+
+  function reviewButton(title, action) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-ghost btn-sm";
+    btn.textContent = title;
+    btn.onclick = action;
+    return btn;
+  }
+
+  function renderDiagnostics(report, limits, groups, cursor, forceAttention = false) {
+    const pause = $("#review-pause");
+    pause.textContent = limits.paused ? "Resume queue" : "Pause queue";
+    pause.onclick = () => reviewControl({action:limits.paused ? "resume" : "pause"});
+    const previous = $("#reviews-back"), next = $("#reviews-next");
+    previous.disabled = !reviewPages.length;
+    next.disabled = !cursor;
+    const page = (offset) => {
+      reviewCursor = offset;
+      refreshQueue();
+    };
+    previous.onclick = () => page(reviewPages.pop() || "");
+    next.onclick = () => { reviewPages.push(reviewCursor); page(cursor); };
+    $("#reviews-page").textContent = "Page " + (reviewPages.length + 1);
+    const plan = report.plan, counts = report.states;
+    $("#queue-mode").textContent = [
+      limits.fixture ? "Local simulation" : limits.enabled && limits.cap ? "Reviewed sending" : "Live sending off",
+      limits.paused ? "Paused" : "Active",
+      limits.used + " of " + limits.cap + " daily slots used or reserved",
+      limits.zone,
+    ].join(" · ");
+    const format = (values) => values ? values.map(x => (x / 1000).toFixed(2)).join(" / ") + " s" : "no sample";
+    const metrics = $("#queue-metrics");
+    metrics.replaceChildren();
+    const line = text => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      metrics.append(p);
+    };
+    line(report.inspected + " inspected · " + (counts.review || 0) + " awaiting review · " + (counts.approved || 0) + " approved");
+    if (report.awaiting_approval != null) {
+      line(report.waiting + " missing required answers · " + report.awaiting_approval + " awaiting approval · " +
+        report.duplicate_holds + " duplicate holds · " + report.closed + " closed");
+      line("Mean attempt time today " + (report.mean_attempt_ms == null ? "unavailable" : (report.mean_attempt_ms / 1000).toFixed(1) + " s") +
+        " · Estimated completion unavailable until supply and review time are known · Local worker service fees ₹0");
+    }
+    line((counts.manual || 0) + " manual · " + (counts.rejected || 0) + " rejected · " + plan.unresolved + " uncertain");
+    line("Today’s measured cohort has " + plan.confirmed + " confirmations from " + plan.inspected +
+      " completed inspections and " + plan.sent + " transmissions. Unresolved sends count against the limit.");
+    line(plan.remaining === 0 ? "Goal reached." : plan.needed_sends == null ? "Insufficient evidence to forecast confirmations." :
+      "At today’s observed yield, about " + plan.needed_inspections + " more inspections and " + plan.needed_sends +
+      " sends are needed. Budget " + plan.seconds_per_send + " seconds per send. Missing slots at this limit " + plan.cap_gap + ".");
+    line("Median / p95 inspection " + format(report.timings.inspection_ms) + " · attempt " + format(report.timings.attempt_ms) +
+      " · review wait " + report.review_wait_min + " min including idle time.");
+    const rate = n => n == null ? "no sample" : (100*n).toFixed(1) + "%";
+    line("Confirmation share per completed inspection " + rate(plan.inspection_yield) +
+      " · per transmission " + rate(plan.send_yield) + " · 95% Wilson interval " +
+      (plan.interval ? plan.interval.map(rate).join(" to ") : "insufficient evidence"));
+    line("Current ceilings · " + (counts.approved || 0) +
+      " approvals · " + plan.slots + " slots · " + (report.throughput_ceiling ?? "unknown") + " attempts at median speed. Active review time is unmeasured.");
+    $("#measure-supply").onclick = async (event) => {
+      const button = event.currentTarget;
+      const label = $("#queue-supply");
+      button.disabled = true;
+      label.textContent = "Counting current matches… You can continue reviewing.";
+      try {
+        const stats = await get(reviewEndpoint + "?supply=1");
+        const c = stats.coverage;
+        label.textContent = new Date().toLocaleTimeString() + " · " + stats.discovered + " matched records · " +
+          stats.eligible + " eligible · " + stats.forms + " verified forms including prior work. " +
+          (c.requests ? "Past hour · " + c.boards + " boards synced · " + c.requests + " measured requests · " +
+          c.eligible_per_100 + " new eligible verified forms per 100 requests · average fetch / processing " +
+          c.fetch_ms + " / " + c.process_ms + " ms." : "No measured board requests in the past hour.");
+      } catch (error) {
+        label.textContent = friendlyError(error);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    if (report.cooldown_s) line("Longest active provider cooldown " + report.cooldown_s + " s.");
+    for (const [issue, count] of report.blockers) line(count + " · " + issue.replaceAll("_"," ") + " · " +
+      (issue === "uncertain" ? "Check employer records before any further action." :
+       issue === "dynamic_change" ? "Inspect again and review the changed questions." :
+       "Open the role for the employer link and next step."));
+    for (const [provider, reason, count] of report.providers) line(provider + " · " + reason.replaceAll("_"," ") + " · " + count);
+    const box = $("#question-groups");
+    renderAttentionBox(groups, forceAttention);
+    if (box.contains(document.activeElement) || box.querySelector("[data-edited]")) return;
+    box.replaceChildren();
+    for (const group of groups) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = group.label + " · " + group.count + (group.count === 1 ? " role" : " roles");
+      details.append(summary);
+      for (const role of group.roles) {
+        const p = document.createElement("p");
+        p.textContent = role.company + " · " + role.title + " — " + role.wording;
+        details.append(p);
+      }
+      const field = document.createElement(group.options.length ? "select" : "input");
+      field.className = group.options.length ? "select" : "input";
+      field.setAttribute("aria-label", group.label);
+      if (group.options.length) {
+        field.add(new Option("Choose an answer", ""));
+        for (const v of group.options) field.add(new Option(v, v));
+      }
+      field.value = group.value || "";
+      const opt = document.createElement("label"), remember = document.createElement("input");
+      remember.type = "checkbox";
+      remember.checked = group.remembered;
+      opt.append(remember, " Save for future matching questions");
+      const act = action => {
+        reviewControl({action, scope:group.scope, revision:group.revision, value:field.value, remember:remember.checked}, () => box.replaceChildren());
+      };
+      details.addEventListener("input", () => { details.dataset.edited = "1"; });
+      details.append(field, opt, reviewButton("Update drafts", () => act("reuse")));
+      if (group.remembered) details.append(reviewButton("Forget answer", () => act("forget")));
+      box.append(details);
+    }
+  }
+
+  function renderAttentionBox(groups, force = false) {
+    const container = $("#attention-box");
+    const itemsEl = $("#attention-items");
+    if (!container || !itemsEl) return;
+    if (!force && (itemsEl.querySelector("input:focus, select:focus, textarea:focus") || itemsEl.querySelector("[data-edited]"))) return;
+    const pending = (groups || []).filter(g => g.count > 0 && !g.value);
+    container.hidden = pending.length === 0;
+    if (!pending.length) { itemsEl.replaceChildren(); return; }
+    const cards = pending.map(group => {
+      const card = document.createElement("div");
+      card.className = "attention-card";
+      const title = document.createElement("strong");
+      title.textContent = group.label;
+      const meta = document.createElement("div");
+      meta.className = "attention-meta";
+      const employers = [...new Set((group.roles || []).map(r => r.company).filter(Boolean))].join(", ");
+      meta.textContent = [
+        group.count + (group.count === 1 ? " application affected" : " applications affected"),
+        employers ? "Employer: " + employers : "",
+        group.currency ? "Currency: " + group.currency : "",
+        group.units ? "Units: " + group.units : "",
+        group.country ? "Country: " + group.country : "",
+      ].filter(Boolean).join(" · ");
+      const why = document.createElement("p");
+      why.className = "field-hint";
+      why.textContent = group.reason || "AutoBot needs your verified answer.";
+      card.append(title, meta, why);
+      if (group.suggestion) {
+        const sug = document.createElement("p");
+        sug.className = "field-hint";
+        sug.textContent = "Suggested from evidence: " + group.suggestion + (group.suggestion_evidence ? " (" + group.suggestion_evidence + ")" : "");
+        card.append(sug);
+      }
+      const input = document.createElement(group.options?.length ? "select" : "input");
+      input.className = group.options?.length ? "select" : "input";
+      input.setAttribute("aria-label", group.label);
+      if (group.options?.length) {
+        input.add(new Option("Choose an answer", ""));
+        for (const opt of group.options) input.add(new Option(opt, opt));
+      } else if (group.type === "city") {
+        input.placeholder = "City, State, Country";
+      }
+      input.value = group.value || group.suggestion || "";
+      input.addEventListener("input", () => { card.dataset.edited = "1"; });
+      const actions = document.createElement("div");
+      actions.className = "attention-actions";
+      const sendChoice = async (choice) => {
+        try {
+          const res = await post("/api/v1/applications/attention", {
+            action: "reuse",
+            choice,
+            scope: group.scope,
+            revision: group.revision,
+            value: input.value,
+          });
+          delete card.dataset.edited;
+          renderQueue(res, { forceAttention: true });
+          loadEngineSummary();
+          toast(choice === "skip" ? "Affected application skipped." : "Answer saved.");
+        } catch (err) { toast(friendlyError(err), "error"); }
+      };
+      for (const [choice, label, cls] of [
+        ["remember_auto", "Remember & answer automatically", "btn btn-primary btn-xs"],
+        ["ask_every_time", "Ask me every time", "btn btn-ghost btn-xs"],
+        ["once", "Use for this application only", "btn btn-ghost btn-xs"],
+        ["skip", "Skip this application", "btn btn-danger-ghost btn-xs"],
+      ]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = cls;
+        btn.textContent = label;
+        btn.onclick = () => sendChoice(choice);
+        actions.append(btn);
+      }
+      card.append(input, actions);
+      return card;
+    });
+    itemsEl.replaceChildren(...cards);
+  }
+
+  async function loadEngineSummary() {
+    try {
+      const mode = await get("/api/v1/applications/mode");
+      const snap = mode?.reviewed_apply ? await get("/api/v1/applications/reviewed") : null;
+      const progress = snap?.progress || {};
+      const limits = snap?.limits || {};
+      const confirmed = progress.verified ?? 0;
+      const goal = limits.goal ?? progress.goal ?? mode?.goal ?? 150;
+      const modeName = (mode?.application_mode || "manual") === "automatic" ? "Automatic" : "Manual review";
+      const paused = Boolean(mode?.paused);
+      if ($("#eng-confirmed")) $("#eng-confirmed").textContent = confirmed + " / " + goal;
+      if ($("#eng-in-progress")) $("#eng-in-progress").textContent = String(progress.pending ?? 0);
+      if ($("#eng-needs-answers")) $("#eng-needs-answers").textContent = String((snap?.attention_items || []).length || progress.review || 0);
+      if ($("#eng-remaining-eligible")) $("#eng-remaining-eligible").textContent = snap?.report?.plan?.remaining != null ? String(snap.report.plan.remaining) : "—";
+      if ($("#engine-mode-summary")) {
+        const disconnected = mode?.execution_backend_connected === false;
+        $("#engine-mode-summary").textContent = disconnected
+          ? "Execution backend disconnected · Manual review only"
+          : modeName + " · " + (paused ? "Paused" : "Active") +
+            (mode?.authorized_at ? " · Scope authorized" : " · Authorization required for automatic send");
+        if ($("#btn-engine-mode-toggle")) $("#btn-engine-mode-toggle").disabled = disconnected;
+      }
+      if ($("#btn-engine-mode-toggle")) {
+        $("#btn-engine-mode-toggle").textContent = modeName === "Automatic" ? "Switch to Manual" : "Switch to Automatic";
+        $("#btn-engine-mode-toggle").dataset.nextMode = modeName === "Automatic" ? "manual" : "automatic";
+      }
+      if ($("#btn-engine-pause-toggle")) {
+        $("#btn-engine-pause-toggle").textContent = paused ? "Resume" : "Pause";
+        $("#btn-engine-pause-toggle").dataset.paused = paused ? "1" : "0";
+      }
+    } catch {}
+  }
+
+  async function loadOnboarding() {
+    try {
+      const ob = await get("/api/v1/profile/onboarding");
+      const panel = $("#onboarding-panel");
+      if (!panel) return;
+      panel.hidden = Boolean(ob.completed && ob.has_resume);
+      if ($("#ob-resume-status")) {
+        $("#ob-resume-status").textContent = ob.has_resume ? "Active resume: " + ob.active_resume : "Upload a PDF or DOCX resume to extract verified facts.";
+      }
+      const p = ob.profile || {};
+      if ($("#ob-full-name")) $("#ob-full-name").value = p.full_name || "";
+      if ($("#ob-email")) $("#ob-email").value = p.email || "";
+      if ($("#ob-phone")) $("#ob-phone").value = p.phone || "";
+      if ($("#ob-location")) $("#ob-location").value = p.location || "";
+      const pref = ob.preferences || {};
+      const ans = pref.screening_answers || {};
+      if ($("#ob-roles")) $("#ob-roles").value = (pref.target_roles || []).join(", ");
+      if ($("#ob-arrangement")) $("#ob-arrangement").value = pref.work_arrangement || "any";
+      if ($("#ob-salary")) $("#ob-salary").value = ans.expected_salary || "";
+      if ($("#ob-notice")) $("#ob-notice").value = ans.notice_period || "";
+      if ($("#ob-auth")) $("#ob-auth").value = ans.india_authorized || "";
+      if ($("#ob-sponsor")) $("#ob-sponsor").value = ans.india_sponsorship || "";
+      if ($("#ob-mode")) $("#ob-mode").value = ob.policy?.application_mode || "manual";
+      if ($("#ob-daily-limit")) $("#ob-daily-limit").value = ob.policy?.cap ?? 150;
+      if ($("#ob-authorize")) $("#ob-authorize").checked = Boolean(ob.policy?.authorized_at);
+    } catch {}
+  }
+
+  async function loadProfileFacts() {
+    const list = $("#profile-facts-list");
+    if (!list) return;
+    try {
+      const res = await get("/api/v1/profile/facts");
+      const facts = res?.facts || [];
+      if (!facts.length) {
+        list.innerHTML = '<div class="empty-state empty-state-sm">Upload a resume to inspect extracted facts.</div>';
+        return;
+      }
+      const rows = facts.slice(0, 40).map(f => {
+        const row = document.createElement("div");
+        row.className = "saved-answer-row";
+        const valStr = typeof f.value === "string" ? f.value : JSON.stringify(f.value);
+        row.innerHTML = '<div><strong>' + escapeHtml(f.fact_key) + '</strong> <span class="tag">' + escapeHtml(f.verification_status) + '</span></div>' +
+          '<div class="field-hint">Source: ' + escapeHtml(f.source) + (f.resume_version ? ' · v' + escapeHtml(String(f.resume_version)) : '') + '</div>';
+        const controls = document.createElement("div");
+        controls.className = "saved-answer-controls";
+        const inp = document.createElement("input");
+        inp.className = "input input-sm";
+        inp.value = valStr;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-ghost btn-xs";
+        btn.textContent = "Update fact";
+        btn.onclick = async () => {
+          try {
+            await put("/api/v1/profile/facts/" + encodeURIComponent(f.fact_key), {value: inp.value});
+            toast("Fact updated and confirmed.");
+            loadProfileFacts();
+          } catch (err) { toast(friendlyError(err), "error"); }
+        };
+        controls.append(inp, btn);
+        row.append(controls);
+        return row;
+      });
+      list.replaceChildren(...rows);
+    } catch {}
+  }
+
+  async function loadModeSettings() {
+    try {
+      const mode = await get("/api/v1/applications/mode");
+      const panel = $("#mode-settings-panel");
+      if (!panel?.dataset.edited) {
+        if ($("#set-app-mode")) $("#set-app-mode").value = mode.application_mode || "manual";
+        if ($("#set-daily-limit")) $("#set-daily-limit").value = mode.cap ?? 150;
+        if ($("#set-authorize-auto")) $("#set-authorize-auto").checked = Boolean(mode.authorized_at);
+      }
+      if ($("#mode-settings-status")) {
+        $("#mode-settings-status").textContent = "Current mode: " + (mode.application_mode || "manual") +
+          " · Daily limit: " + (mode.cap ?? 0) +
+          (mode.authorized_at ? " · Automatic scope authorized" : " · Not authorized for unattended send");
+      }
+    } catch {}
+  }
+
+  async function loadSavedAnswers() {
+    const list = $("#saved-answers-list");
+    if (!list) return;
+    try {
+      const res = await get("/api/v1/applications/saved-answers");
+      const items = res?.saved_answers || [];
+      if (!items.length) {
+        list.innerHTML = '<div class="empty-state empty-state-sm">No saved screening answers yet.</div>';
+        return;
+      }
+      const rows = items.map(item => {
+        const row = document.createElement("div");
+        row.className = "saved-answer-row";
+        const lbl = document.createElement("strong");
+        lbl.textContent = item.label || item.intent || "Saved answer";
+        const controls = document.createElement("div");
+        controls.className = "saved-answer-controls";
+        const valInput = document.createElement(item.options?.length ? "select" : "input");
+        valInput.className = item.options?.length ? "select select-sm" : "input input-sm";
+        if (item.options?.length) {
+          valInput.add(new Option("Choose", ""));
+          for (const opt of item.options) valInput.add(new Option(opt, opt));
+        }
+        valInput.value = item.answer || "";
+        const modeSel = document.createElement("select");
+        modeSel.className = "select select-sm";
+        modeSel.add(new Option("Remember automatically", "remember_auto"));
+        modeSel.add(new Option("Ask me every time", "ask_every_time"));
+        modeSel.value = item.reuse_mode || "remember_auto";
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "btn btn-primary btn-xs";
+        saveBtn.textContent = "Save";
+        saveBtn.onclick = async () => {
+          try {
+            await put("/api/v1/applications/saved-answers/" + encodeURIComponent(item.scope), {value: valInput.value, reuse_mode: modeSel.value});
+            toast("Saved answer updated.");
+            loadSavedAnswers();
+          } catch (err) { toast(friendlyError(err), "error"); }
+        };
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger-ghost btn-xs";
+        delBtn.textContent = "Delete";
+        delBtn.onclick = async () => {
+          try {
+            await del("/api/v1/applications/saved-answers/" + encodeURIComponent(item.scope));
+            toast("Saved answer deleted.");
+            loadSavedAnswers();
+          } catch (err) { toast(friendlyError(err), "error"); }
+        };
+        controls.append(valInput, modeSel, saveBtn, delBtn);
+        row.append(lbl, controls);
+        return row;
+      });
+      list.replaceChildren(...rows);
+    } catch {}
+  }
+
+  function renderQueue({tasks, progress, groups, report, limits, cursor}, opts = {}) {
+    if (report) renderDiagnostics(report, limits, groups, cursor, Boolean(opts.forceAttention));
     clearTimeout(reviewTimer);
     const area = $("#review-queue");
-    area.hidden = !tasks.length;
+    area.hidden = !progress && !tasks.length;
+    if (progress) {
+      const {verified, goal, pending, review, uncertain} = progress;
+      $("#daily-meter").max = goal;
+      $("#daily-meter").value = verified;
+      $("#daily-summary").textContent = verified + " of " + goal + " verified today · " +
+        (verified >= goal ? "Goal reached" : (goal - verified) + " remaining");
+      $("#daily-detail").textContent = Object.values(report?.states || {}).reduce((n, v) => n + v, 0) + " total · " + pending + " processing or queued · " + review + " need review · " +
+        uncertain + " unverified";
+    }
     const list = $("#review-rows");
     const saved = new Map($$("details[data-review]", list).map(row => [row.dataset.review, row]));
     const rows = tasks.map((task) => {
       const token = task.form?.review || task.challenge;
-      if (token && saved.has(token)) return saved.get(token);
+      const existing = token && saved.get(token);
+      const suggestions = task.form && JSON.stringify(task.form.fields.map(f => f.value));
+      if (existing && (!task.form || existing.dataset.edited || existing.suggestions === suggestions)) return existing;
       const row = document.createElement("details");
+      if (task.form) {
+        row.suggestions = suggestions;
+        row.open = Boolean(existing?.open);
+        row.addEventListener("input", () => { row.dataset.edited = "1"; });
+      }
       row.dataset.key = task.key;
       if (token) row.dataset.review = token;
       const title = (task.title || "Application") + " · " + (task.company || "");
@@ -717,10 +1125,25 @@
         task.state === "waiting_email_code" ? "Verify your Greenhouse application" :
         task.state === "waiting_email" ? "Verify your email in the employer window" : task.state);
       if (["waiting_email", "waiting_email_code"].includes(task.state)) row.open = true;
+      summary.addEventListener("keydown", event => {
+        if (!["ArrowDown","ArrowUp"].includes(event.key)) return;
+        event.preventDefault();
+        const neighbor = event.key === "ArrowDown" ? row.nextElementSibling : row.previousElementSibling;
+        neighbor?.querySelector("summary")?.focus();
+      });
       row.append(summary);
       const info = document.createElement("p");
       info.textContent = [task.receipt, task.detail].filter(Boolean).join(" · ") || (token ? "Check each answer and the attached resume. Required fields are marked with *." : "Waiting for the application worker.");
       row.append(info);
+      const durations = [];
+      if (task.inspection_ms != null) durations.push("Form inspection " + (task.inspection_ms / 1000).toFixed(1) + " s");
+      if (task.attempt_ms != null) durations.push("Application attempt " + (task.attempt_ms / 1000).toFixed(1) + " s");
+      if (durations.length) {
+        const timing = document.createElement("p");
+        timing.className = "field-hint";
+        timing.textContent = durations.join(" · ");
+        row.append(timing);
+      }
       const link = document.createElement("a");
       link.href = safeUrl(task.target);
       link.target = "_blank";
@@ -733,6 +1156,24 @@
         a.href = "/api/proofs/" + encodeURIComponent(file);
         a.textContent = caption;
         row.append(a);
+      }
+      if (task.state === "uncertain") {
+        const hold = document.createElement("p");
+        hold.textContent = "Submission locked. Compare the employer portal and your inbox with this record. An email code alone is not a receipt.";
+        row.append(hold);
+      }
+      if (task.confirmed_at) {
+        const timestamp = document.createElement("p");
+        timestamp.textContent = "Sent " + new Date(task.sent_at*1000).toISOString() + " · Confirmed " + new Date(task.confirmed_at*1000).toISOString();
+        row.append(timestamp);
+      }
+      if (["approved","filling","sending","inspecting"].includes(task.state) && !task.sent_at) {
+        row.append(reviewButton("Revoke approval", () => reviewControl({action:"revoke",items:[{key:task.key}]})));
+      }
+      if (["submitted","manual","rejected","uncertain"].includes(task.state) && (task.before_png || task.after_png)) {
+        row.append(reviewButton("Delete screenshots", () => {
+          if (confirm("Permanently delete your screenshots for this application? The status and receipt will be kept.")) reviewControl({action:"delete_proof",key:task.key});
+        }));
       }
       if (task.challenge) {
         const form = document.createElement("form");
@@ -770,7 +1211,21 @@
       if (task.form?.review) {
         const form = document.createElement("form");
         form.className = "review-fields";
-        task.form.fields.forEach(f => {
+        if (task.form.fields[0]?.notice) {
+          const notice = document.createElement("p");
+          notice.textContent = "Employer disclosure · " + task.form.fields[0].notice;
+          form.append(notice);
+          if (task.form.fields[0].extended_notice) {
+            const check = document.createElement("input");
+            check.type = "checkbox";
+            check.required = true;
+            check.dataset.readNotice = "1";
+            const acknowledgement = document.createElement("label");
+            acknowledgement.append(check, " I have read the full disclosure and reviewed the linked terms on the employer form.");
+            form.append(acknowledgement);
+          }
+        }
+        task.form.fields.forEach((f, index) => {
           const label = document.createElement("label");
           label.textContent = f.label + (f.required ? " *" : "");
           const field = document.createElement(f.options.length ? "select" : f.type === "textarea" ? "textarea" : "input");
@@ -778,17 +1233,79 @@
             field.add(new Option("Choose an answer", ""));
             f.options.forEach(value => field.add(new Option(value, value)));
           } else if (field.tagName === "INPUT") {
-            field.type = ["file","omit-file"].includes(f.type) ? "text" : f.type;
+            field.type = ["file","omit-file","city","search_single"].includes(f.type) ? "text" : f.type;
+            if (f.type === "search_single") field.placeholder = "Exact option text, subject to verification";
+            if (f.type === "city") field.placeholder = "City, State, Country";
           }
           field.className = f.options.length ? "select" : "input";
           field.required = f.required;
           field.readOnly = ["file","omit-file"].includes(f.type);
           if (f.type === "omit-file") field.placeholder = "Optional attachment omitted";
+          if (f.translation) label.append(" · " + f.translation + " (review wording)");
+          if (f.attestation) label.prepend("Personal acknowledgement · ");
+          if (f.source) label.append(" · " + f.source);
+          if (f.suggestion) label.append(" · Private suggestion for review: " + f.suggestion);
           field.value = f.value;
+          const difference = document.createElement("small");
+          difference.setAttribute("aria-live", "polite");
+          field.addEventListener("input", () => {
+            difference.textContent = field.value === (f.value || "") ? "" : f.value ? "Changed from the reviewed draft" : "Added to the draft";
+            const confirm = form.querySelector(".review-confirm input");
+            if (confirm) confirm.checked = false;
+          });
           field.dataset.answer = "1";
-          label.append(field);
-          form.append(label);
+          label.append(field, difference);
+          if (f.screening_prompt) {
+            const hint = document.createElement("small");
+            hint.className = "field-hint";
+            hint.textContent = (f.value ? "Suggested from Settings · " : "Available in Settings · ") + f.screening_prompt;
+            label.append(hint);
+          }
+          if (task.form.can_remember && f.screening_prompt &&
+              ["radio", "select-one", "combobox"].includes(f.type) &&
+              f.options.some(v => /^(yes|no)$/i.test(v))) {
+            const group = document.createElement("div");
+            group.className = "field";
+            const save = document.createElement("label");
+            save.className = "remember-choice";
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.dataset.remember = index;
+            const updateChoice = () => {
+              checkbox.disabled = !/^(yes|no)$/i.test(field.value);
+              checkbox.checked = false;
+            };
+            field.addEventListener("change", updateChoice);
+            updateChoice();
+            save.append(checkbox, "Remember for matching questions");
+            group.append(label, save);
+            form.append(group);
+          } else if (f.scope && !f.attestation) {
+            const save = document.createElement("label");
+            save.className = "remember-choice";
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.dataset.privateAnswer = index;
+            const update = () => {
+              checkbox.checked = false;
+              checkbox.disabled = !field.value.trim() || field.value.length > 500;
+            };
+            update();
+            field.addEventListener("input", update);
+            save.append(checkbox, "Save this answer to my account when I approve");
+            form.append(label, save);
+          } else {
+            form.append(label);
+          }
         });
+        if (task.eligibility && task.eligibility !== "eligible") {
+          const eligibility = document.createElement("label"), verified = document.createElement("input");
+          verified.type = "checkbox";
+          verified.required = true;
+          verified.dataset.eligibility = "1";
+          eligibility.append(verified, " I checked the requirements and am eligible for this specific role.");
+          form.append(eligibility);
+        }
         const check = document.createElement("label");
         check.className = "review-confirm";
         const consent = document.createElement("input");
@@ -816,7 +1333,11 @@
       for (const row of Array.from(list.children)) if (!rows.includes(row)) row.remove();
     }
     $("#send-reviewed").hidden = !tasks.some(t => t.state === "review");
-    if (tasks.some(t => ["queued", "inspecting", "approved", "filling", "sending", "waiting_email", "waiting_email_code"].includes(t.state))) {
+    if (location.hash === "#review-queue" && !area.hidden) {
+      history.replaceState(null, "", location.pathname);
+      area.scrollIntoView({block:"start"});
+    }
+    if (progress?.pending || tasks.some(t => ["queued", "inspecting", "approved", "filling", "sending", "waiting_email", "waiting_email_code"].includes(t.state))) {
       reviewTimer = setTimeout(refreshQueue, 4000);
     }
   }
@@ -824,18 +1345,23 @@
   async function refreshQueue() {
     if (state.activeView !== "apply-portals" || !state.portals.enabled) return;
     try {
-      const result = await get(reviewEndpoint);
-      renderQueue(result.tasks);
+      const result = await get(queueUrl());
+      renderQueue(result);
     } catch (err) { toast(friendlyError(err), "error"); }
   }
 
   async function queueRequest(action, items, button) {
-    if (!items.length || items.length > 10) return toast("Choose one to ten roles.", "warning");
+    if (!items.length || items.length > state.portals.batchSize) return toast("Choose 1–" + state.portals.batchSize + " roles.", "warning");
     setBtnLoading(button, true, "Saving…");
     try {
-      const result = await post(reviewEndpoint, {action, items});
-      renderQueue(result.tasks);
+      const result = await post(queueUrl(), {action, items});
+      renderQueue(result);
       state.portals.selected.clear();
+      const affected = new Set(items.map(item => item.key));
+      for (const job of state.portals.jobs) {
+        if (affected.has(job.id)) job.can_queue = false;
+      }
+      if (action === "cancel") loadPortals(state.portals.offset);
       renderPortals();
       updateBatchBar();
       if (action === "inspect") {
@@ -859,6 +1385,10 @@
       row.open = true;
       if (!form.reportValidity()) return;
       items.push({key:row.dataset.key, review:row.dataset.review, confirmed:true,
+        eligibility:Boolean($("[data-eligibility]", form)?.checked),
+        read_notice:Boolean($("[data-read-notice]", form)?.checked),
+        save_answers:$$("[data-private-answer]:checked", form).map(input => Number(input.dataset.privateAnswer)),
+        remember:$$("[data-remember]:checked", form).map(input => Number(input.dataset.remember)),
         answers:$$("[data-answer]", form).map(input => input.value)});
     }
     if (!items.length) return toast("Open a role and confirm its answers first.", "warning");
@@ -867,7 +1397,7 @@
 
   function showAuth() {
     const modal = $("#account-dialog");
-    if (modal.open) return;
+    if (!modal || modal.open) return;
     modal.showModal();
     modal.oncancel = e => e.preventDefault();
     $("#account-form").onsubmit = async e => {
@@ -902,10 +1432,12 @@
       if (seq !== state.reqSeq.portals) return;
       p.jobs = data.jobs || [];
       p.enabled = Boolean(data.reviewed_apply);
+      p.batchSize = data.batch_size || 25;
       p.ranked = Boolean(data.pipeline);
       p.size = data.limit || 50;
       if (data.configured_threshold != null) setCutoff(data.configured_threshold);
       $("#btn-delete-all-portals").hidden = p.ranked || p.enabled || !$("#account-logout").hidden;
+      $("#modal-delete-btn").hidden = $("#btn-delete-all-portals").hidden;
       $("#portal-pages").hidden = !data.has_more && !p.offset;
       $("#portal-prev").disabled = p.offset === 0;
       $("#portal-next").disabled = !data.has_more;
@@ -964,7 +1496,7 @@
     if (!entries.length) { slot.innerHTML = ""; return; }
     slot.innerHTML = entries
       .map(([name, count]) => {
-        if (/easy apply|external form/i.test(name)) return "";
+        if (/easy apply|external form|linkedin external/i.test(name)) return "";
         const active = state.portals.platform.toLowerCase() === name.toLowerCase();
         return (
           '<button class="platform-pill' + (active ? " active" : "") + '" data-platform="' + escapeHtml(name) + '">' +
@@ -1014,6 +1546,7 @@
       });
       let html = "";
       Object.entries(groups).forEach(([name, items]) => {
+        const filterPlatform = items[0].job.platform || name;
         html +=
           '<div class="group-head">' +
             '<div class="group-head-info">' +
@@ -1022,7 +1555,7 @@
             "</div>" +
             '<div class="head-actions">' +
               '<button class="btn btn-ghost btn-xs btn-group-select" data-platform="' + escapeHtml(name) + '">Select all</button>' +
-              '<button class="btn btn-ghost btn-xs btn-filter-only" data-platform="' + escapeHtml(name) + '">Filter only</button>' +
+              '<button class="btn btn-ghost btn-xs btn-filter-only" data-platform="' + escapeHtml(filterPlatform) + '">Filter only</button>' +
             "</div>" +
           "</div>";
         html += items.map((it) => portalCard(it.job, it.idx)).join("");
@@ -1048,6 +1581,9 @@
     const dimmed = status === "skipped_low_fit" || pct < 50;
 
     let notices = "";
+    if (job.eligibility === "uncertain") {
+      notices += '<div class="portal-notice notice-warn">Check location eligibility with the employer.</div>';
+    }
     if (job.failure_reason && status !== "applied" && status !== "dry_run") {
       notices +=
         '<div class="portal-notice notice-danger">' +
@@ -1071,10 +1607,11 @@
         "</div>" +
         '<div class="portal-badges">' +
           '<span class="badge ' + tier + '">' + pct + "% fit</span>" +
+          (job.freshness ? '<span class="badge">' + escapeHtml(({last_hour:"Last hour",day:"Past day",older:"Older",unknown:"Publication unknown",date_only:"Date only"})[job.freshness] || "Check publication") + "</span>" : "") +
           statusBadge +
         "</div>" +
         '<div class="portal-title">' + escapeHtml(job.title) + "</div>" +
-        '<div class="portal-company"><strong>' + escapeHtml(job.company) + "</strong> · " + escapeHtml(job.location || "Remote") + "</div>" +
+        '<div class="portal-company"><strong>' + escapeHtml(job.company) + "</strong> · " + escapeHtml(job.location || "Location not specified") + "</div>" +
         '<div class="portal-snippet">' + escapeHtml(snippet) + "</div>" +
         notices +
         '<div class="portal-card-foot">' +
@@ -1108,6 +1645,10 @@
 
   function updateBatchBar() {
     const count = state.portals.selected.size;
+    const choose = $("#select-eligible");
+    const available = Math.min(state.portals.batchSize, state.portals.jobs.filter(j => j.can_queue).length);
+    choose.hidden = !state.portals.enabled || !available;
+    choose.textContent = "Select top " + available + " on this page";
     $("#portals-selected-counter").textContent = count + " selected";
     $("#btn-clear-selection").hidden = count === 0;
     $("#btn-delete-selected").hidden = count === 0 || $("#btn-delete-all-portals").hidden;
@@ -1731,7 +2272,7 @@
                 (fit != null ? '<span class="badge ' + (fit >= 75 ? "badge-emerald" : fit >= 60 ? "badge-cyan" : "badge-dim") + '">fit ' + fit.toFixed(0) + "%</span>" : "") +
               "</div>" +
               '<div class="job-row-sub">' +
-                "<span>" + escapeHtml(j.company) + "</span><span>·</span><span>" + escapeHtml(j.location || "Remote") + "</span>" +
+                "<span>" + escapeHtml(j.company) + "</span><span>·</span><span>" + escapeHtml(j.location || (j.is_remote ? "Remote" : "Location not specified")) + "</span>" +
                 '<span class="badge ' + (expired ? "badge-rose" : "badge-emerald") + '">' + (expired ? "expired" : "active") + "</span>" +
                 '<span class="badge badge-dim">' + escapeHtml(j.workplace_type || (j.is_remote ? "remote" : "on-site")) + "</span>" +
                 '<span class="badge badge-dim">' + escapeHtml(j.employment_type || "full-time") + "</span>" +
@@ -1880,26 +2421,49 @@
           '<span class="field-hint">External applications are submitted by you on the employer\u2019s site.</span>' +
         "</div>";
 
-      $("#pack-approval-check").addEventListener("change", (e) => toggleApproval(packId, e.target));
+      const approval = $("#pack-approval-check");
+      const cover = $("#pack-cover");
+      const download = box.querySelector("a[download]");
+      let savedCover = cover.value;
+      const savePack = async () => {
+        if (approval.disabled) return false;
+        const approved = approval.checked;
+        const text = cover.value;
+        approval.disabled = true;
+        cover.readOnly = approved;
+        try {
+          await post("/api/application/approve", { pack_id: packId, approved, cover_letter: text });
+          savedCover = text;
+          toast(approved ? "Pack approved." : "Draft saved without approval.");
+          return true;
+        } catch (err) {
+          approval.checked = false;
+          toast(friendlyError(err), "error");
+          return false;
+        } finally {
+          approval.disabled = false;
+          cover.readOnly = false;
+        }
+      };
+      approval.addEventListener("change", savePack);
+      cover.addEventListener("input", () => {
+        if (approval.checked) {
+          approval.checked = false;
+          savePack();
+        }
+      });
+      download.addEventListener("click", async (event) => {
+        if (approval.disabled || savedCover !== cover.value) {
+          event.preventDefault();
+          if (await savePack()) download.click();
+        }
+      });
+      loadStatus();
       $("#btn-confirm-linkedin").addEventListener("click", (e) => confirmLinkedIn(stableId, e.currentTarget));
     } catch (err) {
       box.innerHTML = '<div class="empty-state" role="alert"><strong>Preparation failed</strong><span>' + escapeHtml(friendlyError(err)) + "</span></div>";
     } finally {
       box.removeAttribute("aria-busy");
-    }
-  }
-
-  async function toggleApproval(packId, checkbox) {
-    const approved = checkbox.checked;
-    checkbox.disabled = true;
-    try {
-      await post("/api/application/approve", { pack_id: packId, approved: approved });
-      toast(approved ? "Pack approved." : "Approval revoked.");
-    } catch (err) {
-      checkbox.checked = !approved;
-      toast(friendlyError(err), "error");
-    } finally {
-      checkbox.disabled = false;
     }
   }
 
@@ -1972,13 +2536,14 @@
             '<td class="cell-role">' + titleLink +
               (liUrl ? ' <a href="' + escapeHtml(liUrl) + '" target="_blank" rel="noopener noreferrer" title="View on LinkedIn">LI</a>' : "") + "</td>" +
             '<td class="cell-company">' + escapeHtml(job.company || "Unknown") + "</td>" +
-            "<td>" + escapeHtml(job.location || "Remote") + "</td>" +
+            "<td>" + escapeHtml(job.location || "Location not specified") + "</td>" +
             "<td>" + escapeHtml(job.apply_type || "—") + "</td>" +
             '<td><span class="match-pill ' + tier + '">' + score + "%</span></td>" +
             "<td>" + statusBadgeFor(job.status) +
               (job.proof_screenshot ? ' <button class="btn btn-ghost btn-xs btn-view-proof" data-shot="' + escapeHtml(job.proof_screenshot) + '" data-id="' + escapeHtml(job.id) + '" data-stable-id="' + escapeHtml(jobId) + '" data-title="' + escapeHtml(job.job_title || "") + '" data-company="' + escapeHtml(job.company || "") + '" data-reason="' + escapeHtml(job.failure_reason || "") + '">Proof</button>' : "") +
             "</td>" +
-            '<td class="cell-time">' + escapeHtml(fmtWhen(job.applied_at || job.timestamp)) + "</td>" +
+            '<td class="cell-time">' + escapeHtml(fmtWhen(job.apply_type === "reviewed" && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(job.applied_at) ?
+              job.applied_at.replace(" ", "T") + "Z" : job.applied_at || job.timestamp)) + "</td>" +
             '<td><div class="row-actions"><select class="select select-sm btn-status-move" data-job="' + escapeHtml(jobId) + '">' +
               '<option value="">Move to…</option>' +
               '<option value="interview">Interview</option>' +
@@ -2031,7 +2596,7 @@
     };
     try {
       const data = await get("/api/profile");
-      $("#profile-resume-path").textContent = data.path || "—";
+      $("#profile-resume-path").textContent = data.filename || data.path || "—";
       $("#profile-total-chunks").textContent = data.total_chunks || 0;
       const badge = $("#profile-status-badge");
       if (data.found) {
@@ -2273,6 +2838,12 @@
 
   function populateConfigForm(cfg) {
     if (!cfg) return;
+    $("#settings-scope").textContent = cfg.personal
+      ? "Saved to your account. Search keywords and minimum fit are shared with Profile."
+      : "Saved to the system configuration.";
+    for (const id of ["cfg-max-apps", "cfg-cookie-policy", "cfg-login-portal-policy"]) {
+      $("#" + id).closest(".field").hidden = Boolean(cfg.personal);
+    }
     const kw = cfg.search && cfg.search.keywords;
     $("#cfg-keywords").value = Array.isArray(kw) ? kw.join(", ") : kw || "";
     $("#cfg-location").value = (cfg.search && cfg.search.location) || "";
@@ -2283,11 +2854,35 @@
     $("#cfg-score-display").textContent = Number(minScore).toFixed(2);
 
     const answers = (cfg.apply && cfg.apply.answers) || {};
+    for (const field of $$("[data-personal-screening]")) field.hidden = !cfg.personal;
+    $("#cfg-current-salary").value = answers.current_salary || "";
+    $("#cfg-current-city").value = answers.current_city || "";
+    const common = $("#screening-common");
+    const cities = $("#screening-cities");
+    common.replaceChildren();
+    cities.replaceChildren();
+    for (const [key, prompt] of Object.entries(cfg.screening_questions || {})) {
+      const wrapper = document.createElement("div");
+      wrapper.className = "field";
+      const label = document.createElement("label");
+      label.className = "field-label";
+      label.textContent = prompt;
+      const select = document.createElement("select");
+      select.className = "select";
+      select.id = "cfg-screening-" + key;
+      select.dataset.screeningKey = key;
+      label.htmlFor = select.id;
+      select.add(new Option("Ask me", ""));
+      for (const choice of ["Yes", "No"]) select.add(new Option(choice, choice));
+      select.value = answers[key] || "";
+      wrapper.append(label, select);
+      (/_onsite$|_hybrid$/.test(key) ? cities : common).append(wrapper);
+    }
     $("#cfg-exp-salary").value = answers.expected_salary || "";
     $("#cfg-years-exp").value = answers.years_of_experience != null ? answers.years_of_experience : "";
-    $("#cfg-work-auth").value = answers.work_authorization || answers.legally_authorized || "Yes";
-    const spon = String(answers.sponsorship_required || answers.require_sponsorship || "false").toLowerCase();
-    $("#cfg-sponsorship").value = spon === "true" || spon === "yes" ? "true" : "false";
+    $("#cfg-work-auth").value = answers.work_authorization || answers.legally_authorized || "";
+    const spon = String(answers.sponsorship_required ?? answers.require_sponsorship ?? "").toLowerCase();
+    $("#cfg-sponsorship").value = spon ? (spon === "true" || spon === "yes" ? "true" : "false") : "";
     $("#cfg-notice").value = answers.notice_period || "";
     if (cfg.browser && cfg.browser.cookie_policy) $("#cfg-cookie-policy").value = cfg.browser.cookie_policy;
     if (cfg.apply && cfg.apply.login_portal_policy) $("#cfg-login-portal-policy").value = cfg.apply.login_portal_policy;
@@ -2303,13 +2898,13 @@
     });
     state.config.apply = Object.assign({}, state.config.apply, {
       max_applications: parseInt($("#cfg-max-apps").value, 10) || 10,
-      min_match_score: parseFloat($("#cfg-min-score").value) || 0.70,
+      min_match_score: Number($("#cfg-min-score").value),
       login_portal_policy: $("#cfg-login-portal-policy").value,
       answers: Object.assign({}, state.config.apply && state.config.apply.answers, {
         expected_salary: $("#cfg-exp-salary").value.trim(),
         years_of_experience: String($("#cfg-years-exp").value || "").trim(),
         work_authorization: $("#cfg-work-auth").value.trim(),
-        sponsorship_required: $("#cfg-sponsorship").value === "true" ? "Yes" : "No",
+        sponsorship_required: sponsorshipAnswer("#cfg-sponsorship"),
         notice_period: $("#cfg-notice").value.trim(),
       }),
     });
@@ -2320,7 +2915,24 @@
     const btn = $("#btn-save-settings");
     setBtnLoading(btn, true, "Saving…");
     try {
-      await post("/api/config", state.config);
+      const { search, apply, personal } = state.config;
+      if (personal) {
+        await put("/api/candidate/preferences", {
+          target_roles: search.keywords,
+          target_locations: search.location ? [search.location] : [],
+          min_fit_threshold: Math.round(apply.min_match_score * 100),
+          screening_answers: {
+            ...apply.answers,
+            current_salary: $("#cfg-current-salary").value.trim(),
+            current_city: $("#cfg-current-city").value.trim(),
+            ...Object.fromEntries($$("[data-screening-key]").map(el => [el.dataset.screeningKey, el.value])),
+          },
+        });
+        setCutoff(apply.min_match_score);
+        loadCandidateStrip();
+      } else {
+        await post("/api/config", state.config);
+      }
       toast("Configuration saved.");
       appendLog("success", "Updated search and screening parameters.");
     } catch (err) {
@@ -2331,6 +2943,11 @@
   }
 
   // ── Search modal ───────────────────────────────────────────────
+  function sponsorshipAnswer(selector) {
+    const value = $(selector).value;
+    return value ? (value === "true" ? "Yes" : "No") : "";
+  }
+
   async function openSearchModal() {
     showModal("#search-modal-overlay", "#search-modal-keywords");
 
@@ -2338,12 +2955,13 @@
     try {
       const cfg = await get("/api/config");
       const answers = (cfg.apply && cfg.apply.answers) || {};
-      if (answers.expected_salary) $("#launch-exp-salary").value = answers.expected_salary;
+      $("#search-modal-location").value = cfg.search?.location || "";
+      $("#launch-exp-salary").value = answers.expected_salary || "";
       $("#launch-years-exp").value = answers.years_of_experience ?? answers.years_experience ?? "";
-      if (answers.work_authorization) $("#launch-work-auth").value = answers.work_authorization;
-      const sponsorship = String(answers.sponsorship_required ?? answers.visa_sponsorship ?? "No").toLowerCase();
-      $("#launch-sponsorship").value = sponsorship === "yes" || sponsorship === "true" ? "true" : "false";
-      if (answers.notice_period) $("#launch-notice").value = answers.notice_period;
+      $("#launch-work-auth").value = answers.work_authorization || "";
+      const sponsorship = String(answers.sponsorship_required ?? answers.visa_sponsorship ?? "").toLowerCase();
+      $("#launch-sponsorship").value = sponsorship ? (sponsorship === "yes" || sponsorship === "true" ? "true" : "false") : "";
+      $("#launch-notice").value = answers.notice_period || "";
       const types = (cfg.search && cfg.search.job_type) || ["full-time", "internship"];
       $("#search-modal-jt-fulltime").checked = types.includes("full-time");
       $("#search-modal-jt-internship").checked = types.includes("internship");
@@ -2381,6 +2999,11 @@
 
   async function startSearch() {
     const keywords = $("#search-modal-keywords").value.trim();
+    if (!$("#search-modal-location").value.trim()) {
+      toast("Choose a target location for this search.", "warning");
+      $("#search-modal-location").focus();
+      return;
+    }
     const jobTypes = [];
     if ($("#search-modal-jt-fulltime").checked) jobTypes.push("full-time");
     if ($("#search-modal-jt-internship").checked) jobTypes.push("internship");
@@ -2393,7 +3016,7 @@
       expected_salary: $("#launch-exp-salary").value.trim(),
       years_of_experience: $("#launch-years-exp").value.trim(),
       work_authorization: $("#launch-work-auth").value,
-      sponsorship_required: $("#launch-sponsorship").value === "true" ? "Yes" : "No",
+      sponsorship_required: sponsorshipAnswer("#launch-sponsorship"),
       notice_period: $("#launch-notice").value.trim(),
     };
 
@@ -2412,7 +3035,7 @@
         save_settings: $("#search-modal-save-settings").checked,
         background: $("#search-modal-background").checked,
         headless: $("#search-modal-background").checked,
-        location: "India",
+        location: $("#search-modal-location").value.trim(),
         max_pages: 1,
         target: "linkedin",
       });
@@ -2753,6 +3376,14 @@
     $("#portal-next").onclick = () => loadPortals(state.portals.offset + state.portals.size);
     $("#refresh-reviews").onclick = refreshQueue;
     $("#send-reviewed").onclick = approveReviewed;
+    $("#select-eligible").onclick = () => {
+      const p = state.portals;
+      p.selected.clear();
+      p.jobs.filter(j => j.can_queue).sort((a, b) => b.match_score - a.match_score)
+        .slice(0, p.batchSize).forEach(job => p.selected.add(String(job.id)));
+      renderPortals();
+      updateBatchBar();
+    };
     $("#auto-selected").onclick = previewAutomatic;
     $("#auto-cancel").onclick = () => $("#auto-dialog").close();
     for (const action of ["connect", "check", "disconnect"]) {
@@ -3059,6 +3690,103 @@
       }
     });
 
+    $("#btn-toggle-onboarding")?.addEventListener("click", () => {
+      const p = $("#onboarding-panel");
+      if (p) p.hidden = !p.hidden;
+    });
+    $("#btn-close-onboarding")?.addEventListener("click", () => {
+      if ($("#onboarding-panel")) $("#onboarding-panel").hidden = true;
+    });
+    $("#ob-resume-input")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      try {
+        const res = await fetch("/api/v1/profile/resume", {method: "POST", body: fd});
+        if (!res.ok) throw new Error((await res.json()).error || "Upload failed");
+        toast("Resume parsed and profile updated.");
+        await loadOnboarding();
+        loadCandidateStrip();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-complete-onboarding")?.addEventListener("click", async () => {
+      const mode = $("#ob-mode")?.value || "manual";
+      const limit = Number($("#ob-daily-limit")?.value || 150);
+      const auth = Boolean($("#ob-authorize")?.checked);
+      if (mode === "automatic" && !auth) {
+        return toast("Check the authorization box to enable Automatic mode.", "warning");
+      }
+      try {
+        await post("/api/v1/profile/onboarding", {
+          profile: {
+            full_name: $("#ob-full-name")?.value || "",
+            email: $("#ob-email")?.value || "",
+            phone: $("#ob-phone")?.value || "",
+            location: $("#ob-location")?.value || "",
+          },
+          preferences: {
+            target_roles: ($("#ob-roles")?.value || "").split(",").map(s => s.trim()).filter(Boolean),
+            work_arrangement: $("#ob-arrangement")?.value || "any",
+            screening_answers: {
+              expected_salary: $("#ob-salary")?.value || "",
+              notice_period: $("#ob-notice")?.value || "",
+              india_authorized: $("#ob-auth")?.value || "",
+              india_sponsorship: $("#ob-sponsor")?.value || "",
+              current_city: $("#ob-location")?.value || "",
+            },
+          },
+          application_mode: mode,
+          daily_limit: limit,
+          authorize: auth,
+        });
+        toast("Setup saved.");
+        $("#onboarding-panel").hidden = true;
+        loadEngineSummary();
+        loadCandidateStrip();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-engine-mode-toggle")?.addEventListener("click", async (e) => {
+      const next = e.currentTarget.dataset.nextMode || "manual";
+      try {
+        await post("/api/v1/applications/mode", {mode: next, authorize: next === "automatic", enqueue: next === "automatic"});
+        toast("Switched to " + next + " mode.");
+        loadEngineSummary();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-engine-pause-toggle")?.addEventListener("click", async (e) => {
+      const isPaused = e.currentTarget.dataset.paused === "1";
+      try {
+        await post(queueUrl(), {action: isPaused ? "resume" : "pause"});
+        toast(isPaused ? "Engine resumed." : "Engine paused.");
+        loadEngineSummary();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#mode-settings-panel")?.addEventListener("input", (e) => {
+      if (e.currentTarget) e.currentTarget.dataset.edited = "1";
+    });
+    $("#btn-save-mode")?.addEventListener("click", async () => {
+      const mode = $("#set-app-mode")?.value || "manual";
+      const limit = Number($("#set-daily-limit")?.value || 150);
+      const auth = Boolean($("#set-authorize-auto")?.checked);
+      try {
+        await post("/api/v1/applications/mode", {mode, daily_limit: limit, authorize: auth, enqueue: mode === "automatic" && auth});
+        toast("Mode settings saved.");
+        loadModeSettings();
+        loadEngineSummary();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-revoke-mode")?.addEventListener("click", async () => {
+      try {
+        await post("/api/v1/applications/mode", {mode: "manual", revoke: true});
+        toast("Automatic authorization revoked.");
+        loadModeSettings();
+        loadEngineSummary();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-refresh-saved-answers")?.addEventListener("click", loadSavedAnswers);
+    $("#btn-refresh-facts")?.addEventListener("click", loadProfileFacts);
+
     // Only the top dialog owns keyboard focus and Escape (proof can overlay details).
     document.addEventListener("keydown", (e) => {
       const active = modalStack.at(-1);
@@ -3101,15 +3829,17 @@
     try {
       const me = await get("/api/auth/me");
       state.isAdmin = me?.is_admin === true;
-      $("#account-logout").hidden = !me?.strict;
+      if ($("#account-logout")) $("#account-logout").hidden = !me?.strict;
       if (me?.strict) loadMailbox();
     } catch (err) {
       if (err.status === 401) return showAuth();
     }
-    $("#account-logout").onclick = async () => { await post("/api/auth/logout", {}); location.reload(); };
+    if ($("#account-logout")) {
+      $("#account-logout").onclick = async () => { await post("/api/auth/logout", {}); location.reload(); };
+    }
     wireEvents();
-    if (location.hash === "#mailbox") {
-      history.replaceState(null, "", location.pathname);
+    if (location.hash === "#mailbox" || location.hash === "#review-queue") {
+      if (location.hash === "#mailbox") history.replaceState(null, "", location.pathname);
       switchView("apply-portals");
     }
     initSSE();
@@ -3117,10 +3847,13 @@
     loadCandidateStrip();
     loadVectorMeta();
     loadMissionFeatured();
+    loadEngineSummary();
+    loadOnboarding();
     const statusTimer = setInterval(loadStatus, 10000);
     window.addEventListener("pagehide", (event) => {
       if (event.persisted) return;
       clearInterval(statusTimer);
+      reviewCursor = ""; reviewPages = [];
       clearTimeout(reviewTimer);
       clearTimeout(searchTimer);
       state.sseSource?.close();

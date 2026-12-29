@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import json
 from typing import Any, Dict, List, Optional, Set
 import aiohttp
+from src.discovery.adapters.throttle import cooling, defer, request_count
 
 from src.discovery.adapters.base import (
     BaseJobSourceAdapter,
@@ -91,11 +92,18 @@ class LeverAdapter(BaseJobSourceAdapter):
                         if page_idx == 0 and getattr(self, "_conditional_headers", None):
                             headers.update(self._conditional_headers)
                         timeout = aiohttp.ClientTimeout(total=25, connect=10, sock_read=15)
+                        if cooling(base_target_url):
+                            self.is_last_sync_complete = False
+                            return []
+                        request_count.set(request_count.get()+1)
                         async with session.get(base_target_url, params=params, headers=headers, timeout=timeout, allow_redirects=False) as resp:
                             if resp.status == 304 and page_idx == 0:
                                 self.last_not_modified = True
                                 return []
                             if resp.status == 429:
+                                if defer(base_target_url, resp.headers.get("Retry-After") if isinstance(resp.headers, Mapping) else None, 60 if attempt else None):
+                                    self.is_last_sync_complete = False
+                                    return []
                                 logger.warning(f"Rate limited (HTTP 429) by Lever for '{company}' page {page_idx+1}. Attempt {attempt+1}/2.")
                                 if attempt == 0:
                                     await asyncio.sleep(0.5)
@@ -211,7 +219,7 @@ class LeverAdapter(BaseJobSourceAdapter):
                             compensation_min=comp_min,
                             compensation_max=comp_max,
                             currency=currency,
-                            publication_date=created_at,
+                            publication_date=created_at,  # Legacy adapter field. Not authoritative for rolling publication windows.
                             discovered_at=now_iso,
                             source_updated_at=created_at,
                             last_verified_at=now_iso,

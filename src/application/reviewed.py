@@ -4,10 +4,19 @@ import hashlib
 import json
 import os
 import re
+import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from src.application import capacity, dispatch, questions
+from src.application.preflight import preflight
+from src.application.providers import ADAPTERS
+from src.application.screening import QUESTIONS, screening_key, valid_city
 from src.storage.db import get_db_connection
+
+BATCH_SIZE = 25
+DAILY_GOAL = 150
 
 # Only public, provider-owned job routes. A gh_jid on a custom site is not
 # evidence that the site is the job's application endpoint.
@@ -26,6 +35,7 @@ ROUTES = {
     "bamboohr": (r"[a-z0-9-]+\.bamboohr\.com", r"/careers/\d+"),
     "jazzhr": (r"[a-z0-9-]+\.applytojob\.com", r"/apply/[a-zA-Z0-9]+/[\w-]+"),
     "recruitee": (r"[a-z0-9-]+\.recruitee\.com", r"/o/[\w-]+/c/new"),
+    "workday": (r"[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com", r"/[\w/-]+"),
 }
 
 
@@ -110,40 +120,91 @@ def proof_dir(uid):
 
 
 def enabled():
+    if os.getenv("AUTOBOT_REVIEWED_APPLY") != "1":
+        return False
+    if os.getenv("AUTOBOT_STRICT_AUTH") == "1":
+        return True
+    from src.web.server import _is_production_runtime
     return (
-        os.getenv("AUTOBOT_REVIEWED_APPLY") == "1"
-        and os.getenv("AUTOBOT_STRICT_AUTH") == "1"
+        os.getenv("AUTOBOT_STRICT_AUTH") == "0"
+        and os.getenv("AUTOBOT_LOCAL_REVIEWED") == "1"
+        and not _is_production_runtime()
     )
 
 
-def target(conn, uid, key):
+class JobValidationError(ValueError):
+    """Typed revalidation failure distinguishing closed, changed URL/identity, eligibility, or missing rows."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def target(conn, uid, key, *, expected_target=None):
     from src.utils.config import get_config
 
+    min_score = round(get_config().apply.min_match_score * 100, 6)
     row = conn.execute(
         """
-        SELECT c.title, coalesce(co.canonical_name,c.ats_tenant) company,c.location,c.apply_url,
+        SELECT c.job_id,c.company_id,c.requisition_id,c.job_status,c.expires_at,c.posted_at,c.updated_at,
+               c.publication_precision,c.application_status,m.revision AS match_revision,
+               m.eligibility,pref.screening_answers,pref.min_fit_threshold,c.title,
+               coalesce(co.canonical_name,c.ats_tenant) company,c.location,c.country,c.apply_url,
                c.ats_provider,c.ats_tenant,c.ats_job_id,b.board_url,m.generation,m.score,r.version,v.file_hash,v.file_path,v.version_name,
                p.full_name,p.email,p.phone,p.linkedin_url,p.github_url,p.portfolio_url
         FROM job_matches m JOIN search_runs r ON r.user_id=m.user_id AND r.generation=m.generation
-        JOIN canonical_jobs c ON c.job_id=substr(m.job_key,3) AND m.revision=c.updated_at
+        JOIN canonical_jobs c ON c.job_id=substr(m.job_key,3)
         """
         + BOARD_JOIN
         + """
         LEFT JOIN companies co ON co.id=c.company_id
         JOIN resume_versions v ON v.id=r.version AND v.user_id=r.user_id AND v.is_active=1
+        JOIN users u ON u.id=m.user_id AND u.is_active=1
         JOIN candidate_profiles p ON p.user_id=m.user_id
         LEFT JOIN job_preferences pref ON pref.user_id=m.user_id
-        WHERE m.user_id=? AND m.job_key=? AND m.job_key LIKE 'c:%' AND c.job_status='OPEN'
-          AND c.application_status='FORM_VERIFIED' AND m.eligibility!='ineligible'
-          AND m.score>=coalesce(pref.min_fit_threshold,?)
-          AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.user_id=m.user_id
-            AND (a.job_id=m.job_key OR a.url=c.apply_url OR a.job_id=c.job_id
-                 OR a.job_id=(SELECT stable_id FROM jobs WHERE id=c.legacy_job_id))
-            AND a.status IN ('applied','submitted','interview','offer','rejected','applying'))
+        WHERE m.user_id=? AND m.job_key=? AND m.job_key LIKE 'c:%'
     """,
-        (uid, key, round(get_config().apply.min_match_score * 100, 6)),
+        (uid, key),
     ).fetchone()
-    destination = row and catalog_target(
+    if not row:
+        raise JobValidationError("missing_record", "This form is unavailable, already applied to, or outside your saved cutoff.")
+
+    if row["job_status"] != "OPEN":
+        raise JobValidationError("closed_vacancy", "This vacancy is closed.")
+    if row["expires_at"]:
+        expired = conn.execute("SELECT julianday(?) <= julianday('now')", (row["expires_at"],)).fetchone()[0]
+        if expired:
+            raise JobValidationError("closed_vacancy", "This vacancy has expired.")
+    if row["posted_at"]:
+        future = conn.execute("SELECT julianday(?) > julianday('now')", (row["posted_at"],)).fetchone()[0]
+        if future:
+            raise JobValidationError("closed_vacancy", "This vacancy timestamp is invalid.")
+
+    window_check = conn.execute(
+        """SELECT 1 FROM dispatch_policy dp WHERE dp.user_id=? AND dp.window_hours IS NOT NULL
+           AND (coalesce(?,'')!='instant' OR julianday(?) IS NULL OR julianday(?)<julianday('now')-dp.window_hours/24.0)""",
+        (uid, row["publication_precision"], row["posted_at"], row["posted_at"]),
+    ).fetchone()
+    if window_check:
+        raise JobValidationError("ineligible", "This vacancy is outside your configured freshness window.")
+
+    cutoff = row["min_fit_threshold"] if row["min_fit_threshold"] is not None else min_score
+    if row["eligibility"] == "ineligible" or row["score"] < cutoff:
+        raise JobValidationError("ineligible", "This role is ineligible or below your saved fit cutoff.")
+    if row["application_status"] != "FORM_VERIFIED":
+        raise JobValidationError("unverified_form", "The employer application form is not verified.")
+
+    already_applied = conn.execute(
+        """SELECT 1 FROM applications a WHERE a.user_id=?
+           AND (a.job_id=? OR a.url=? OR a.job_id=?
+                OR a.job_id=(SELECT stable_id FROM jobs WHERE id=(SELECT legacy_job_id FROM canonical_jobs WHERE job_id=?)))
+           AND a.status IN ('applied','submitted','interview','offer','rejected','applying')""",
+        (uid, key, row["apply_url"], row["job_id"], row["job_id"]),
+    ).fetchone()
+    if already_applied:
+        raise JobValidationError("duplicate", "You already have an active or submitted application for this role.")
+
+    destination = catalog_target(
         row["ats_provider"],
         row["apply_url"],
         row["ats_tenant"],
@@ -151,11 +212,17 @@ def target(conn, uid, key):
         row["board_url"],
     )
     if not destination:
-        raise ValueError(
-            "This form is unavailable, already applied to, or outside your saved cutoff."
-        )
+        raise JobValidationError("unverified_form", "This form destination could not be verified.")
+    if expected_target and destination != expected_target:
+        raise JobValidationError("changed_url", "The employer application URL changed. Re-inspect before applying.")
+
     job = dict(row)
     job["apply_url"] = destination
+    try:
+        ADAPTERS[job["ats_provider"]].validate(job)
+    except ValueError as exc:
+        raise JobValidationError("changed_identity", str(exc)) from exc
+    dispatch.check_unique(conn, uid, key, job)
     return job
 
 
@@ -185,27 +252,79 @@ def auto_preview(job, key):
 
 
 def validate_current(conn, task):
-    job = target(conn, task["user_id"], task["job_key"])
+    try:
+        job = target(conn, task["user_id"], task["job_key"], expected_target=task["target"])
+    except JobValidationError as exc:
+        if exc.code in ("closed_vacancy", "ineligible", "missing_record") and task["state"] in (
+            "queued", "review", "approved", "inspecting", "filling"
+        ) and not task["sent_at"]:
+            conn.execute(
+                "update application_queue set state='cancelled',reason=?,detail=?,approval='',signature='',lease='',updated=unixepoch() where id=? and user_id=?",
+                (exc.code, str(exc), task["id"], task["user_id"]),
+            )
+            dispatch.event(conn, task, "cancelled", str(exc), code=exc.code)
+        raise
     if (job["version"], job["generation"], job["apply_url"]) != (
         task["version"],
         task["generation"],
         task["target"],
     ):
-        raise ValueError(
-            "Resume, preferences, or destination changed. Start a fresh review."
+        raise JobValidationError(
+            "changed_profile",
+            "Resume, preferences, or destination changed. Start a fresh review.",
         )
     return job
 
 
-def queue_action(uid, body):
+def queue_action(uid, body, *, claim_inspection=False):
     action = body.get("action")
+    if claim_inspection and (action != "inspect" or len(body.get("items", [])) != 1):
+        raise ValueError("Choose one inspection.")
+    if action in ("reuse", "forget"):
+        with get_db_connection() as db:
+            db.execute("begin immediate")
+            questions.reuse(db, uid, body, suggest_screening_answers)
+        return []
+    if action == "delete_proof":
+        with get_db_connection() as db:
+            db.execute("begin immediate")
+            row = db.execute(
+                "select * from application_queue where user_id=? and job_key=? and state in ('submitted','manual','uncertain','rejected')",
+                (uid, body.get("key")),
+            ).fetchone()
+            if not row:
+                raise ValueError("Proof not found.")
+            for name in (row["before_png"], row["after_png"]):
+                if name and re.fullmatch("[a-f0-9]{32}[.]png", name):
+                    (proof_dir(uid) / name).unlink(missing_ok=True)
+            db.execute(
+                "update application_queue set before_png='',after_png='' where id=?",
+                (row["id"],),
+            )
+            db.execute(
+                "update applications set proof_screenshot='' where user_id=? and job_id=?",
+                (uid, row["job_key"]),
+            )
+        return []
+    if action in ("pause", "resume"):
+        with get_db_connection() as db:
+            db.execute(
+                "insert into dispatch_policy(user_id,paused) values(?,?) on conflict(user_id) do update set paused=excluded.paused",
+                (uid, int(action == "pause")),
+            )
+        return []
     items = body.get("items")
-    if not isinstance(items, list) or not 1 <= len(items) <= 10:
-        raise ValueError("Select between one and ten jobs.")
+    if not isinstance(items, list) or not 1 <= len(items) <= BATCH_SIZE:
+        raise ValueError(f"Select between one and {BATCH_SIZE} jobs.")
     previews = []
     seen = set()
+    remember = {}
+    private = {}
+    approvals = []
     with get_db_connection() as conn:
-        conn.execute("BEGIN IMMEDIATE")
+        if claim_inspection:
+            conn.execute("PRAGMA busy_timeout=120000")
+        conn.execute("BEGIN" if action == "preview" else "BEGIN IMMEDIATE")
         for item in items:
             if not isinstance(item, dict) or not isinstance(item.get("key"), str):
                 raise TypeError("Invalid selection.")
@@ -217,6 +336,19 @@ def queue_action(uid, body):
                 "SELECT * FROM application_queue WHERE user_id=? AND job_key=?",
                 (uid, key),
             ).fetchone()
+            if (
+                action == "revoke"
+                and old
+                and old["state"]
+                in ("approved", "filling", "sending", "queued", "review", "inspecting")
+                and old["sent_at"] is None
+            ):
+                conn.execute(
+                    "update application_queue set state='manual',detail='Approval revoked.',reason='revoked',approval='',lease='',updated=unixepoch() where id=?",
+                    (old["id"],),
+                )
+                dispatch.event(conn, old, "manual", "Approval revoked")
+                continue
             if (
                 action == "cancel"
                 and old
@@ -246,6 +378,7 @@ def queue_action(uid, body):
                     """INSERT INTO application_queue(user_id,job_key,generation,version,target,
                     state,answers,updated) VALUES(?,?,?,?,?,'queued',?,unixepoch())
                     ON CONFLICT(user_id,job_key) DO UPDATE SET state='queued',detail='',form='',answers=excluded.answers,
+                    inspection_ms=NULL,attempt_ms=NULL,before_png='',after_png='',
                     generation=excluded.generation,version=excluded.version,target=excluded.target,updated=unixepoch()""",
                     (
                         uid,
@@ -256,6 +389,19 @@ def queue_action(uid, body):
                         json.dumps(consent),
                     ),
                 )
+                row = conn.execute(
+                    """update application_queue set attempt=?,lease='',provider=?,approval='',signature='',reason='',review_ms=null,review_at=null,checked_eligibility=0
+                    where user_id=? and job_key=? returning *""",
+                    (uuid.uuid4().hex, job["ats_provider"], uid, key),
+                ).fetchone()
+                dispatch.event(conn, row, "queued")
+                if claim_inspection:
+                    if dispatch.policy(conn, uid)["paused"]:
+                        raise ValueError("Queue paused.")
+                    task = _claim_row(conn, row, "inspector")
+                    if not task:
+                        raise ValueError("Provider busy or cooling down.")
+                    return task
                 continue
             if (
                 action != "approve"
@@ -267,8 +413,18 @@ def queue_action(uid, body):
                 raise ValueError(
                     "Review each form again. A selection is stale or already queued."
                 )
-            validate_current(conn, old)
+            job = validate_current(conn, old)
+            if job["eligibility"] != "eligible" and item.get("eligibility") is not True:
+                raise ValueError("Confirm eligibility for this role before approving.")
             fields = json.loads(old["form"])["fields"]
+            if (
+                fields
+                and fields[0].get("extended_notice")
+                and item.get("read_notice") is not True
+            ):
+                raise ValueError(
+                    "Review the full employer disclosure before approving."
+                )
             answers = item.get("answers")
             if not isinstance(answers, list) or len(answers) != len(fields):
                 raise ValueError("Check every field.")
@@ -276,6 +432,7 @@ def queue_action(uid, body):
                 if (
                     not isinstance(value, str)
                     or len(value) > 4000
+                    or (field["type"] == "city" and value and not valid_city(value))
                     or (field["required"] and not value.strip())
                     or (
                         field["type"] == "checkbox"
@@ -291,53 +448,456 @@ def queue_action(uid, body):
                     raise ValueError(
                         "Missing or invalid answer. Review the form again."
                     )
+            preflight(job, fields, answers)
+            if fields and fields[0].get("extended_notice"):
+                old = dict(old)
+                old["form"] = json.dumps(
+                    {**json.loads(old["form"]), "read_notice": True}
+                )
+                conn.execute(
+                    "update application_queue set form=? where id=? and user_id=?",
+                    (old["form"], old["id"], uid),
+                )
+            selections = item.get("save_answers", [])
+            if not isinstance(selections, list) or len(selections) > len(fields):
+                raise ValueError("Check the selected private answers.")
+            for index in selections:
+                if type(index) is not int or not 0 <= index < len(fields):
+                    raise ValueError("Invalid private question index.")
+                field = fields[index]
+                scope = questions.scope(
+                    uid, field, job["location"], job["company"], job["country"]
+                )
+                value = answers[index]
+                if scope in private and private[scope] != value:
+                    raise ValueError("Conflicting answers to a saved question.")
+                questions.save_answer(conn, uid, scope, field, value)
+                private[scope] = value
+            approvals.append((old, json.dumps(answers)))
+            indices = item.get("remember", [])
+            if not isinstance(indices, list) or len(indices) > len(fields):
+                raise ValueError("Invalid selection of saved answers.")
+            for index in indices:
+                if type(index) is not int or not 0 <= index < len(fields):
+                    raise ValueError("Invalid question index.")
+                field = fields[index]
+                template = screening_key(field["label"], job["location"])
+                choice = answers[index].strip().title()
+                if (
+                    template not in QUESTIONS
+                    or field["type"] not in {"radio", "combobox", "select-one"}
+                    or choice not in {"Yes", "No"}
+                ):
+                    raise ValueError(
+                        "Only recognized Yes or No questions can be saved here."
+                    )
+                if template in remember and remember[template] != choice:
+                    raise ValueError("Conflicting answers for the same saved question.")
+                remember[template] = choice
             conn.execute(
-                "UPDATE application_queue SET state='approved',answers=?,updated=unixepoch() WHERE id=?",
+                "UPDATE application_queue SET state='approved',reason='approved',answers=?,updated=unixepoch() WHERE id=?",
                 (json.dumps(answers), old["id"]),
             )
+        if remember:
+            updated = conn.execute(
+                """UPDATE job_preferences SET screening_answers =
+                json_patch(coalesce(screening_answers,'{}'),?),updated_at=datetime('now')
+                WHERE user_id=?""",
+                (json.dumps(remember), uid),
+            )
+            if updated.rowcount != 1:
+                raise ValueError(
+                    "Save your profile preferences before remembering answers."
+                )
 
+        for old, answers in approvals:
+            job = validate_current(conn, old)
+            dispatch.approve(conn, old, job, old["form"], answers)
+            conn.execute(
+                "update application_queue set checked_eligibility=1,review_ms=1000*(unixepoch()-review_at) where id=?",
+                (old["id"],),
+            )
+            dispatch.event(conn, old, "approved")
     return previews
 
 
-def list_tasks(uid):
-    with get_db_connection() as conn:
-        rows = conn.execute(
-            """SELECT q.job_key AS key,q.target,q.state,q.detail,q.before_png,q.after_png,
-            q.receipt,q.updated,q.form,c.title,coalesce(co.canonical_name,c.ats_tenant) AS company
-            FROM application_queue q LEFT JOIN canonical_jobs c ON c.job_id=substr(q.job_key,3)
-            LEFT JOIN companies co ON co.id=c.company_id WHERE q.user_id=?
-            ORDER BY q.state IN ('waiting_email','waiting_email_code') DESC,q.state='review' DESC,q.updated DESC,q.id DESC LIMIT 100""",
-            (uid,),
-        )
-        return [
-            {
-                **dict(r),
-                "form": json.loads(r["form"]) if r["state"] == "review" else None,
-            }
-            for r in rows
-        ]
+def suggest_screening_answers(fields, answers, location=""):
+    """Suggest private answers for recognized questions during review only."""
+    for field in fields:
+        if field.get("type") == "city":
+            field["value"] = answers.get("current_city", "")
+            continue
+        key = screening_key(field["label"], location)
+        if key in QUESTIONS:
+            if field.get("type") not in {"radio", "select-one", "combobox", "text"}:
+                continue
+            field["screening_prompt"] = QUESTIONS[key]
+        value = answers.get(key) if key else None
+        if not value or field.get("value"):
+            continue
+        options = field.get("options") or []
+        if options:
+            matches = [
+                option for option in options if option.casefold() == value.casefold()
+            ]
+            if key in ("current_salary", "expected_salary") and not matches:
+                amount = re.fullmatch(
+                    r"([0-9]+(?:[.][0-9]+)?) LPA", value, re.IGNORECASE
+                )
+                if amount:
+                    salary = float(amount[1])
+                    for option in options:
+                        low = re.fullmatch(
+                            r"Less than ([0-9]+) LPA", option, re.IGNORECASE
+                        )
+                        band = re.fullmatch(
+                            r"([0-9]+) *[-–] *([0-9]+) LPA", option, re.IGNORECASE
+                        )
+                        if (low and salary < int(low[1])) or (
+                            band and int(band[1]) <= salary < int(band[2])
+                        ):
+                            matches.append(option)
+            if len(matches) == 1:
+                field["value"] = matches[0]
+        elif field.get("type") == "text":
+            field["value"] = value
 
 
-def claim():
+def set_application_mode(
+    uid: int,
+    *,
+    mode: str | None = None,
+    daily_limit: int | None = None,
+    scope: dict | None = None,
+    authorize: bool = False,
+    revoke: bool = False,
+    onboarding_completed: bool | None = None,
+):
+    """Persist application mode (automatic|manual), daily cap, and scope authorization."""
+    if mode is not None and mode not in ("automatic", "manual"):
+        raise ValueError("Application mode must be 'automatic' or 'manual'.")
+    if daily_limit is not None and not 0 <= int(daily_limit) <= 150:
+        raise ValueError("Daily limit must be between 0 and 150.")
     with get_db_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("""UPDATE application_queue SET state=CASE state WHEN 'waiting_email_code' THEN 'uncertain' WHEN 'waiting_email' THEN 'uncertain' WHEN 'sending' THEN 'uncertain' ELSE 'manual' END,
-            detail='Worker interrupted. Check the employer portal before taking further action.'
-            WHERE state IN ('inspecting','filling','sending','waiting_email','waiting_email_code') AND updated < unixepoch()-600""")
-        return conn.execute("""UPDATE application_queue SET state=CASE state WHEN 'queued' THEN 'inspecting' ELSE 'filling' END,
-            updated=unixepoch() WHERE id=(SELECT id FROM application_queue WHERE state IN ('queued','approved')
-            ORDER BY updated,id LIMIT 1) RETURNING *""").fetchone()
+        conf = dispatch.policy(conn, uid)
+        new_mode = mode or conf.get("application_mode") or "manual"
+        new_cap = int(daily_limit) if daily_limit is not None else conf.get("cap", 0)
+        new_goal = max(new_cap, conf.get("goal", 150)) if new_cap else conf.get("goal", 150)
+        new_scope = json.dumps(scope, sort_keys=True) if scope is not None else (conf.get("auto_scope") or "{}")
+        auth_at = conf.get("authorized_at")
+        scope_rev = conf.get("scope_revision") or ""
+        if revoke or (mode == "manual"):
+            auth_at = None
+            scope_rev = ""
+            # Revoke un-transmitted automatic approvals immediately
+            conn.execute(
+                """UPDATE application_queue SET state='review',approval='',signature='',lease='',
+                   reason='revoked',detail='Automatic authorization revoked. Review manually.',updated=unixepoch()
+                   WHERE user_id=? AND state IN ('approved','filling') AND sent_at IS NULL
+                   AND json_extract(form,'$.automatic') IS NOT NULL""",
+                (uid,),
+            )
+        elif authorize and new_mode == "automatic":
+            auth_at = int(time.time())
+            scope_rev = dispatch.digest([uid, new_mode, new_cap, new_scope, auth_at])
+        onboard = int(onboarding_completed) if onboarding_completed is not None else int(conf.get("onboarding_completed") or 0)
+        conn.execute(
+            """INSERT INTO dispatch_policy(user_id,goal,cap,application_mode,auto_scope,authorized_at,scope_revision,onboarding_completed)
+               VALUES(?,?,?,?,?,?,?,?)
+               ON CONFLICT(user_id) DO UPDATE SET
+                   goal=excluded.goal,
+                   cap=excluded.cap,
+                   application_mode=excluded.application_mode,
+                   auto_scope=excluded.auto_scope,
+                   authorized_at=excluded.authorized_at,
+                   scope_revision=excluded.scope_revision,
+                   onboarding_completed=excluded.onboarding_completed""",
+            (uid, new_goal, new_cap, new_mode, new_scope, auth_at, scope_rev, onboard),
+        )
+        return dispatch.policy(conn, uid)
+
+
+def auto_enqueue_eligible(uid: int, max_batch: int = BATCH_SIZE) -> list[str]:
+    """Queue eligible fresh FORM_VERIFIED roles when Automatic mode is authorized and active."""
+    with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conf = dispatch.policy(conn, uid)
+        if conf.get("application_mode") != "automatic" or conf.get("paused") or not conf.get("authorized_at"):
+            return []
+        used, confirmed = dispatch.totals(conn, uid, conf)
+        headroom = min(max_batch, max(0, conf.get("cap", 0) - used), max(0, conf.get("goal", 150) - confirmed))
+        if headroom <= 0:
+            return []
+        from src.utils.config import get_config
+
+        rows = conn.execute(
+            """
+            SELECT m.job_key
+            FROM job_matches m
+            JOIN search_runs r ON r.user_id=m.user_id AND r.generation=m.generation
+            JOIN canonical_jobs c ON c.job_id=substr(m.job_key,3) AND m.revision=c.updated_at
+            LEFT JOIN job_preferences pref ON pref.user_id=m.user_id
+            WHERE m.user_id=? AND m.job_key LIKE 'c:%'
+              AND c.job_status='OPEN' AND c.application_status='FORM_VERIFIED'
+              AND (coalesce(c.expires_at,'')='' OR julianday(c.expires_at)>julianday('now'))
+              AND (coalesce(c.posted_at,'')='' OR julianday(c.posted_at)<=julianday('now'))
+              AND m.eligibility='eligible'
+              AND m.score>=coalesce(pref.min_fit_threshold,?)
+              AND NOT EXISTS (SELECT 1 FROM application_queue q WHERE q.user_id=m.user_id AND q.job_key=m.job_key)
+              AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.user_id=m.user_id AND a.job_id=m.job_key)
+            ORDER BY
+              CASE WHEN coalesce(c.publication_precision,'')='instant' AND coalesce(c.posted_at,'')!='' THEN
+                CASE
+                  WHEN julianday(c.posted_at)>=julianday('now')-1.0/24.0 THEN 0
+                  WHEN julianday(c.posted_at)>=julianday('now')-6.0/24.0 THEN 1
+                  WHEN julianday(c.posted_at)>=julianday('now')-1.0 THEN 2
+                  WHEN julianday(c.posted_at)>=julianday('now')-3.0 THEN 3
+                  WHEN julianday(c.posted_at)>=julianday('now')-7.0 THEN 4
+                  ELSE 5
+                END
+              ELSE 6 END ASC,
+              m.score DESC, c.job_id ASC
+            LIMIT ?
+            """,
+            (uid, round(get_config().apply.min_match_score * 100, 6), headroom),
+        ).fetchall()
+        queued_keys: list[str] = []
+        for r in rows:
+            key = r["job_key"]
+            try:
+                job = target(conn, uid, key)
+            except ValueError:
+                continue
+            consent = {"automatic": conf.get("scope_revision") or auto_preview(job, key)["revision"]}
+            attempt = uuid.uuid4().hex
+            conn.execute(
+                """INSERT INTO application_queue(user_id,job_key,generation,version,target,
+                   state,answers,provider,attempt,updated) VALUES(?,?,?,?,?,'queued',?,?,?,unixepoch())""",
+                (uid, key, job["generation"], job["version"], job["apply_url"], json.dumps(consent), job["ats_provider"], attempt),
+            )
+            queued_row = conn.execute(
+                "SELECT * FROM application_queue WHERE user_id=? AND job_key=?", (uid, key)
+            ).fetchone()
+            dispatch.event(conn, queued_row, "queued")
+            queued_keys.append(key)
+        return queued_keys
+
+
+def queue_snapshot(uid, cursor=None):
+    """Count all tasks for this user, independent of the recent-history window."""
+    from src.storage.db import init_db
+
+    init_db()
+    with get_db_connection() as conn:
+        conn.execute("BEGIN")
+        conf = dispatch.policy(conn, uid)
+        used, confirmed = dispatch.totals(conn, uid, conf)
+        stats = conn.execute(
+            """SELECT
+                count(*) FILTER (WHERE state IN ('queued','approved','filling','inspecting',
+                    'sending','waiting_email','waiting_email_code')) AS pending,
+                count(*) FILTER (WHERE state='review') AS review,
+                count(*) FILTER (WHERE state='uncertain') AS uncertain
+               FROM application_queue WHERE user_id=?""",
+            (uid,),
+        ).fetchone()
+        boundary = (
+            tuple(map(int, cursor.split(".")))
+            if cursor and "." in cursor
+            else (4, 0, 0)
+        )
+        rows = conn.execute(
+            """SELECT * FROM (
+            SELECT CASE WHEN q.state IN ('waiting_email','waiting_email_code') THEN 3
+              WHEN q.state='review' THEN 2
+              WHEN q.state IN ('queued','approved','inspecting','filling','sending') THEN 1 ELSE 0 END AS priority,
+              q.id,q.job_key AS key,q.target,c.location,q.state,q.reason,q.detail,q.before_png,q.after_png,
+            q.sent_at,q.review_ms,d.confirmed_at,m.eligibility,
+            q.receipt,q.updated,q.inspection_ms,q.attempt_ms,CASE WHEN q.state='review' THEN q.form END AS form,
+            c.title,coalesce(co.canonical_name,c.ats_tenant) AS company
+            FROM application_queue q LEFT JOIN canonical_jobs c ON c.job_id=substr(q.job_key,3)
+            LEFT JOIN companies co ON co.id=c.company_id
+            LEFT JOIN dispatch_attempts d on d.attempt=q.attempt and d.user_id=q.user_id
+            LEFT JOIN job_matches m on m.job_key=q.job_key and m.user_id=q.user_id
+            WHERE q.user_id=?) WHERE (priority,updated,id)<(?,?,?)
+            ORDER BY priority DESC,updated DESC,id DESC LIMIT 101""",
+            (uid, *boundary),
+        )
+        tasks = [
+            {**dict(r), "form": json.loads(r["form"]) if r["form"] else None}
+            for r in rows
+        ]
+        next_cursor = (
+            ".".join(str(tasks[99][k]) for k in ("priority", "updated", "id"))
+            if len(tasks) > 100
+            else None
+        )
+        tasks = tasks[:100]
+        prefs = conn.execute(
+            "SELECT screening_answers FROM job_preferences WHERE user_id=?", (uid,)
+        ).fetchone()
+        answers = json.loads(prefs[0] or "{}") if prefs else {}
+        forms, groups = questions.reviews(conn, uid, answers, suggest_screening_answers)
+        saved_answers = questions.list_saved_answers(conn, uid)
+        attention_items = [g for g in groups if g["count"] > 0 and (not g["value"] or g.get("reuse_mode") == "ask_every_time")]
+        from src.application.states import canonical_state
+        for task in tasks:
+            if task["form"]:
+                task["form"] = forms[task["id"]]
+                task["form"]["can_remember"] = bool(prefs)
+            task["canonical_state"] = canonical_state(task)
+        return {
+            "groups": groups,
+            "attention_items": attention_items,
+            "saved_answers": saved_answers,
+            "report": capacity.report(conn, uid, conf, used, confirmed, groups, forms),
+            "tasks": tasks,
+            "cursor": next_cursor,
+            "limits": {**conf, "used": used, "enabled": dispatch.transport_enabled()},
+            "progress": {**dict(stats), "verified": confirmed, "goal": conf["goal"]},
+        }
+
+
+def list_tasks(uid):
+    return queue_snapshot(uid)["tasks"]
+
+
+def claim(*, inspect_other_than=None, lane=None, pilot=None):
+    if pilot is not None and lane != "sender":
+        raise ValueError("Pilot scope requires the sender lane.")
+    with get_db_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        stale = conn.execute(
+            """UPDATE application_queue SET state=CASE WHEN state IN ('sending','waiting_email','waiting_email_code') THEN 'uncertain' ELSE 'manual' END,
+            lease='',reason='lease_expired',detail='Worker interrupted. Check the employer portal before taking further action.'
+            WHERE state IN ('inspecting','filling','sending','waiting_email','waiting_email_code') AND updated < unixepoch()-600
+            AND (? IS NULL OR user_id=?) returning *""",
+            ((pilot.uid, pilot.uid) if pilot else (None, None)),
+        ).fetchall()
+        for row in stale:
+            dispatch.event(conn, row, row["state"], row["detail"])
+        if (
+            lane == "sender"
+            and conn.execute(
+                "select 1 from application_queue where state in ('filling','sending','waiting_email','waiting_email_code')"
+            ).fetchone()
+        ):
+            return None
+        if pilot is not None:
+            pilot.audit(conn)
+        for row in conn.execute(
+            """select q.* from application_queue q left join dispatch_policy p on p.user_id=q.user_id
+            where q.state in ('queued','approved') and coalesce(p.paused,0)=0
+            and (? is null or q.user_id=?)
+            and (? is null or (state='queued' and instr(lower(target),?)!=1))
+            and (? is null or state=?) order by state='approved' desc,
+                case when q.state='queued' then (select count(*) from application_queue sampled
+                    where sampled.user_id=q.user_id and sampled.provider=q.provider and sampled.updated>unixepoch()-3600
+                    and sampled.state!='queued') end,updated,id""",
+            (
+                pilot.uid if pilot else None,
+                pilot.uid if pilot else None,
+                inspect_other_than,
+                inspect_other_than,
+                lane,
+                "approved" if lane == "sender" else "queued",
+            ),
+        ):
+            if pilot is not None and not pilot.includes(row):
+                continue
+            if row["state"] == "approved":
+                conf = dispatch.policy(conn, row["user_id"])
+                used, confirmed = dispatch.totals(conn, row["user_id"], conf)
+                if (
+                    not dispatch.transport_enabled()
+                    or used >= conf["cap"]
+                    or confirmed >= conf["goal"]
+                ):
+                    continue
+            task = _claim_row(conn, row, lane)
+            if task:
+                return task
+        return None
+
+
+def _claim_row(conn, row, lane):
+    host = urlsplit(row["target"]).netloc.lower()
+    if conn.execute(
+        "select 1 from origin_cooldown where origin=? and until_ts>unixepoch()",
+        (host,),
+    ).fetchone():
+        return None
+    if lane:
+        origin = "https://" + host + "/"
+        if conn.execute(
+            "select 1 from application_queue where state in ('inspecting','filling','sending') and instr(target,?)=1",
+            (origin,),
+        ).fetchone():
+            return None
+    task = conn.execute(
+        """UPDATE application_queue SET state=case state when 'queued' then 'inspecting' else 'filling' end,
+        lease=?,updated=unixepoch() WHERE id=? returning *""",
+        (uuid.uuid4().hex, row["id"]),
+    ).fetchone()
+    dispatch.event(conn, task, task["state"])
+    return task
 
 
 def change(task, state, detail="", **values):
+    if "_started" in task:
+        duration = round((time.monotonic() - task["_started"]) * 1000)
+        column = "inspection_ms" if task["state"] == "inspecting" else "attempt_ms"
+        values[column] = duration
     with get_db_connection() as conn:
+        # A large catalog sync may hold the writer lock. Preserve the result
+        # already observed in the browser without repeating the operation.
+        conn.execute("PRAGMA busy_timeout=120000")
         conn.execute("BEGIN IMMEDIATE")
+        if state == "submitted":
+            done = conn.execute(
+                "select receipt from application_queue where user_id=? and attempt=? and state='submitted'",
+                (task["user_id"], task["attempt"]),
+            ).fetchone()
+            if done and done[0] == values.get("receipt"):
+                return
+        if state == "manual" and task.get("sent_at"):
+            state = "uncertain"
         if state in ("sending", "review", "approved"):
-            validate_current(conn, task)
+            job = validate_current(conn, task)
+            if state == "review":
+                values["review_at"] = int(time.time())
+            if state == "approved":
+                dispatch.approve(conn, task, job, values["form"], values["answers"])
+            if state == "sending":
+                dispatch.check_approval(task, job)
+                approved = json.loads(task["form"])
+                if "automatic" in approved:
+                    conf = dispatch.policy(conn, task["user_id"])
+                    per_job_rev = auto_preview(job, task["job_key"])["revision"]
+                    global_ok = (
+                        conf.get("application_mode") == "automatic"
+                        and bool(conf.get("authorized_at"))
+                        and approved["automatic"] == conf.get("scope_revision")
+                    )
+                    if approved["automatic"] != per_job_rev and not global_ok:
+                        raise ValueError("Application details changed since authorization.")
+        values["reason"] = dispatch.reason(state, detail)
+        if state == "review":
+            fields = json.loads(values["form"])["fields"]
+            if any(
+                f.get("required") and questions.ATTEST.search(f.get("label", ""))
+                for f in fields
+            ):
+                values["reason"] = "consent_needed"
+            elif job["eligibility"] != "eligible":
+                values["reason"] = "eligibility_unknown"
+            elif all(not f.get("required") or f.get("value") for f in fields):
+                values["reason"] = "awaiting_approval"
         assignments = "".join(f",{name}=?" for name in values)
         if not conn.execute(
             f"""UPDATE application_queue SET state=?,detail=?,updated=unixepoch(){assignments}
-                WHERE id=? AND user_id=? AND state=? AND generation=?""",
+                WHERE id=? AND user_id=? AND state=? AND generation=? AND lease=? AND attempt=?""",
             (
                 state,
                 detail,
@@ -346,27 +906,19 @@ def change(task, state, detail="", **values):
                 task["user_id"],
                 task["state"],
                 task["generation"],
+                task["lease"],
+                task["attempt"],
             ),
         ).rowcount:
             raise ValueError("Application no longer active.")
         if state == "submitted":
-            job = validate_current(conn, task)
-            conn.execute(
-                """INSERT INTO applications(user_id,job_id,job_title,company,location,apply_type,
-                match_score,status,url,applied_at,proof_screenshot,notes)
-                VALUES(?,?,?,?,?,'reviewed',?,'submitted',?,datetime('now'),?,?)
-                ON CONFLICT(user_id,job_id) DO UPDATE SET status='submitted',url=excluded.url,
-                applied_at=excluded.applied_at,proof_screenshot=excluded.proof_screenshot,notes=excluded.notes""",
-                (
-                    task["user_id"],
-                    task["job_key"],
-                    job["title"],
-                    job["company"],
-                    job["location"],
-                    job["score"] / 100,
-                    task["target"],
-                    values["after_png"],
-                    values["receipt"],
-                ),
-            )
+            dispatch.confirm(conn, task, values["receipt"])
+        dispatch.event(
+            conn,
+            task,
+            state,
+            detail,
+            values.get("inspection_ms", values.get("attempt_ms")),
+            code=values["reason"],
+        )
     task["state"] = state

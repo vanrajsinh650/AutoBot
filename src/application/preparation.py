@@ -262,6 +262,23 @@ class ApplicationPreparationService:
             )
             pack_id = cur.lastrowid
 
+            # Record the draft atomically. Preparing again must not undo a later status.
+            conn.execute(
+                """
+                INSERT INTO applications (
+                    user_id, job_id, job_title, company, location, apply_type, match_score,
+                    status, url, applied_at
+                ) VALUES (?, ?, ?, ?, ?, 'manual', COALESCE((
+                    SELECT overall_score / 100.0 FROM match_evaluations
+                    WHERE user_id = ? AND job_id = ? ORDER BY id DESC LIMIT 1
+                ), 0), 'prepared', ?, ?)
+                ON CONFLICT(user_id, job_id) DO UPDATE SET status = 'prepared'
+                WHERE applications.status IN ('discovered', 'evaluated')
+                """,
+                (user_id, job.stable_id, job.title, job.company, job.location, user_id,
+                 job_internal_id, job.application_url or "", now),
+            )
+
             # Record event
             conn.execute(
                 """
@@ -286,17 +303,19 @@ class ApplicationPreparationService:
             "user_approved": False,
         }
 
-    def set_user_approval(self, user_id: int, pack_id: int, approved: bool) -> bool:
+    def set_user_approval(
+        self, user_id: int, pack_id: int, approved: bool, cover_letter: str | None = None
+    ) -> bool:
         """Explicitly record human candidate approval for an application pack."""
         now = datetime.now().isoformat()
         with get_db_connection(self.db_path) as conn:
             cur = conn.execute(
                 """
                 UPDATE application_packs
-                SET user_approved = ?, updated_at = ?
+                SET user_approved = ?, updated_at = ?, cover_letter = COALESCE(?, cover_letter)
                 WHERE id = ? AND user_id = ?
                 """,
-                (1 if approved else 0, now, pack_id, user_id),
+                (1 if approved else 0, now, cover_letter, pack_id, user_id),
             )
             conn.commit()
             return cur.rowcount > 0

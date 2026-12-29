@@ -1,0 +1,22 @@
+{
+  "displayName": "autobot-execution-backend",
+  "shape": "CI.Standard.E4.Flex",
+  "shapeConfig": {
+    "memoryInGBs": 4,
+    "ocpus": 1
+  },
+  "containers": [
+    {
+      "displayName": "autobot-worker-api",
+      "imageUrl": "ghcr.io/your-org/autobot-execution-backend:latest",
+      "environmentVariables": {
+        "AUTOBOT_STORAGE_BACKEND": "postgres",
+        "AUTOBOT_REVIEWED_APPLY": "1",
+        "AUTOBOT_LIVE_SEND": "0",
+        "AUTOBOT_BROWSER_PROVIDER": "cloudflare",
+        "GROQ_MODEL": "openai/gpt-oss-20b",
+        "GROQ_FALLBACK_MODEL": "openai/gpt-oss-120b"
+      }
+    }
+  ]
+}
