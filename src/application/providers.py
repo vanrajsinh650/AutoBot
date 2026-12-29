@@ -1,4 +1,4 @@
-"""Pure provider rules. Adapters have no network, storage or consent authority."""
+"""Pure provider rules and explicit ATS execution capability matrix."""
 
 import re
 from dataclasses import dataclass
@@ -10,6 +10,10 @@ class Adapter:
     name: str
     confirmation: str = ""
     suffix: str = ""
+    exact_form_verified: bool = False
+    form_filling_supported: bool = False
+    submission_supported: bool = False
+    employer_receipt_verified: bool = False
 
     def identify(self, job):
         u = urlsplit(job["apply_url"])
@@ -80,12 +84,13 @@ class Adapter:
         )
 
     def before_send(self):
-        if not self.confirmation:
+        if not self.confirmation or not self.submission_supported:
             raise ValueError("Provider has no verified confirmation policy.")
 
     def parse_receipt(self, line):
         return bool(
             self.confirmation
+            and self.employer_receipt_verified
             and re.fullmatch(self.confirmation, line.strip(), re.IGNORECASE)
         )
 
@@ -96,18 +101,44 @@ ADAPTERS = {
         Adapter(
             "greenhouse",
             r"thank you for applying!?|your application has been received[.!]?",
+            exact_form_verified=True,
+            form_filling_supported=True,
+            submission_supported=True,
+            employer_receipt_verified=True,
         ),
-        Adapter("lever", r"application submitted!?|thanks for applying!?", "/apply"),
         Adapter(
-            "ashby", r"application submitted!?|thank you for applying!?", "/application"
+            "lever",
+            r"application submitted!?|thanks for applying!?",
+            "/apply",
+            exact_form_verified=True,
+            form_filling_supported=True,
+            submission_supported=True,
+            employer_receipt_verified=True,
+        ),
+        Adapter(
+            "ashby",
+            r"application submitted!?|thank you for applying!?",
+            "/application",
+            exact_form_verified=True,
+            form_filling_supported=True,
+            submission_supported=True,
+            employer_receipt_verified=True,
         ),
         Adapter(
             "smartrecruiters",
             r"thank you for your application!?|your application has been sent[.!]?",
+            exact_form_verified=True,
+            form_filling_supported=True,
+            submission_supported=True,
+            employer_receipt_verified=True,
         ),
         Adapter(
             "personio",
             r"thank you for your application!?|your application has been submitted[.!]?",
+            exact_form_verified=True,
+            form_filling_supported=True,
+            submission_supported=True,
+            employer_receipt_verified=True,
         ),
         *(
             Adapter(n)
@@ -119,8 +150,32 @@ ADAPTERS = {
                 "jazzhr",
                 "recruitee",
                 "workday",
+                "pinpoint",
+                "rippling",
+                "custom_site",
                 "generic",
             )
         ),
     )
 }
+
+
+def capability_matrix() -> list[dict[str, object]]:
+    """Classify every discovered ATS integration strictly by verified execution tier."""
+    rows: list[dict[str, object]] = []
+    for name, adapter in ADAPTERS.items():
+        if name == "generic":
+            continue
+        tier = "full_verified" if adapter.submission_supported and adapter.employer_receipt_verified else "discovery_only"
+        rows.append(
+            {
+                "provider": name,
+                "discovery_supported": True,
+                "exact_form_verified": adapter.exact_form_verified,
+                "form_filling_supported": adapter.form_filling_supported,
+                "submission_supported": adapter.submission_supported,
+                "employer_receipt_verified": adapter.employer_receipt_verified,
+                "classification": tier,
+            }
+        )
+    return rows

@@ -1,18 +1,27 @@
 services:
   - type: web
-    name: autobot-execution-backend
+    name: autobot-api
     runtime: docker
     plan: starter
-    healthCheckPath: /api/v1/architecture
+    healthCheckPath: /api/v1/system/ready
+    dockerCommand: python -m src.web.server
     envVars:
+      - key: AUTOBOT_ENV
+        value: production
+      - key: AUTOBOT_HOST
+        value: 0.0.0.0
       - key: AUTOBOT_STORAGE_BACKEND
         value: postgres
+      - key: AUTOBOT_STRICT_AUTH
+        value: "1"
       - key: AUTOBOT_REVIEWED_APPLY
         value: "1"
       - key: AUTOBOT_LIVE_SEND
         value: "0"
       - key: AUTOBOT_BROWSER_PROVIDER
         value: cloudflare
+      - key: AUTOBOT_OBJECT_STORE_BACKEND
+        value: s3
       - key: GROQ_MODEL
         value: openai/gpt-oss-20b
       - key: GROQ_FALLBACK_MODEL
@@ -26,4 +35,53 @@ services:
       - key: CLOUDFLARE_API_TOKEN
         sync: false
       - key: AUTOBOT_SERVICE_TOKEN
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_ENDPOINT
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_BUCKET
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_ACCESS_KEY
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_SECRET_KEY
+        sync: false
+
+  - type: worker
+    name: autobot-worker
+    runtime: docker
+    plan: starter
+    dockerCommand: python -m src.application.worker
+    envVars:
+      - key: AUTOBOT_ENV
+        value: production
+      - key: AUTOBOT_STORAGE_BACKEND
+        value: postgres
+      - key: AUTOBOT_STRICT_AUTH
+        value: "1"
+      - key: AUTOBOT_REVIEWED_APPLY
+        value: "1"
+      - key: AUTOBOT_LIVE_SEND
+        value: "0"
+      - key: AUTOBOT_BROWSER_PROVIDER
+        value: cloudflare
+      - key: AUTOBOT_OBJECT_STORE_BACKEND
+        value: s3
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      - key: GROQ_FALLBACK_MODEL
+        value: openai/gpt-oss-120b
+      - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_ENDPOINT
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_BUCKET
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_ACCESS_KEY
+        sync: false
+      - key: AUTOBOT_OBJECT_STORE_SECRET_KEY
         sync: false

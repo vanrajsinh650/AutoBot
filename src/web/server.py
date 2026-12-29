@@ -25,7 +25,14 @@ from src.web.protection import (
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-PUBLIC_EXACT_PATHS = AUTH_PATHS | {"/", "/api/v1/architecture"}
+PUBLIC_EXACT_PATHS = AUTH_PATHS | {
+    "/",
+    "/api/v1/architecture",
+    "/api/v1/system/health",
+    "/api/v1/system/ready",
+    "/healthz",
+    "/readyz",
+}
 STATUS_PATHS = {"/api/status", "/api/v1/system/status", "/api/browser/health", "/api/v1/system/browser/health"}
 
 
@@ -316,14 +323,23 @@ def create_app() -> web.Application:
     return app
 
 
-def start_server(host: str = "127.0.0.1", port: int = 8000) -> None:
-    """Run the web server synchronously."""
+def start_server(host: str | None = None, port: int | None = None) -> None:
+    """Run the web server synchronously, binding to configured host/port in production."""
+    resolved_host = (host or os.getenv("AUTOBOT_HOST") or ("0.0.0.0" if _is_production_runtime() else "127.0.0.1")).strip()
+    if port is None:
+        raw_port = (os.getenv("PORT") or os.getenv("AUTOBOT_PORT") or "8000").strip()
+        try:
+            resolved_port = int(raw_port)
+        except ValueError:
+            resolved_port = 8000
+    else:
+        resolved_port = int(port)
     console.print(
         f"\n[bold cyan]🚀 AutoBot v2 Mission Control Dashboard starting at:[/bold cyan] "
-        f"[bold underline green]http://{host}:{port}[/bold underline green]\n"
+        f"[bold underline green]http://{resolved_host}:{resolved_port}[/bold underline green]\n"
     )
     app = create_app()
-    web.run_app(app, host=host, port=port, access_log=None)  # OAuth callbacks include one-time query parameters.
+    web.run_app(app, host=resolved_host, port=resolved_port, access_log=None)  # OAuth callbacks include one-time query parameters.
 
 
 if __name__ == "__main__":

@@ -36,11 +36,36 @@ def _sqlite_regexp(pattern: Any, text: Any) -> bool:
         return False
 
 
-def get_db_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
+def is_pg_backend() -> bool:
+    """Return True when PostgreSQL is selected for the primary database (explicit DSN/host or production runtime)."""
+    if os.environ.get("AUTOBOT_STORAGE_BACKEND", "").strip().lower() != "postgres":
+        return False
+    has_pg_target = bool(
+        (os.environ.get("DATABASE_URL") or "").strip()
+        or (os.environ.get("AUTOBOT_PG_DSN") or "").strip()
+        or (os.environ.get("AUTOBOT_PG_HOST") or "").strip()
+        or os.environ.get("AUTOBOT_PG_PRIMARY") == "1"
+    )
+    in_prod = bool(
+        os.environ.get("RENDER")
+        or os.environ.get("RENDER_SERVICE_ID")
+        or os.environ.get("OCI_RESOURCE_PRINCIPAL_VERSION")
+        or os.environ.get("AUTOBOT_ENV", "").strip().lower() == "production"
+    )
+    return has_pg_target or in_prod
+
+
+def get_db_connection(db_path: Optional[str] = None) -> Any:
     """
-    Create and return a configured sqlite3 connection with Row factory and PRAGMA foreign_keys=ON.
-    Includes a hard guard preventing pytest from accessing the live production database.
+    Create and return a configured database connection (PostgreSQL when AUTOBOT_STORAGE_BACKEND=postgres
+    and no explicit SQLite file path override is provided, otherwise SQLite with WAL and FK enforcement).
+    Includes a hard guard preventing pytest from accessing the live production SQLite database.
     """
+    if db_path is None and is_pg_backend():
+        from src.storage.pg_compat import open_postgres_connection
+
+        return open_postgres_connection()
+
     target_path = db_path if db_path is not None else get_db_path()
 
     # Hard guard: Prevent test suites from writing to or reading from live production database
@@ -98,6 +123,17 @@ _db_initialized: set[str] = set()
 
 def init_db(db_path: Optional[str] = None) -> None:
     """Initialize database tables with migrations and indexes once per process."""
+    if db_path is None and is_pg_backend():
+        from src.storage.pg_compat import run_postgres_migrations
+
+        key = "postgres:" + (os.environ.get("DATABASE_URL") or os.environ.get("AUTOBOT_PG_DSN") or "default")
+        if key in _db_initialized:
+            return
+        with get_db_connection(None) as conn:
+            run_postgres_migrations(conn)
+        _db_initialized.add(key)
+        return
+
     key = str(db_path or get_db_path())
     if key in _db_initialized:
         return

@@ -11,16 +11,12 @@ from aiohttp import web
 from dotenv import load_dotenv
 
 from src.application.worker import run_lanes
-from src.browser.backends.chromium_backend import ChromiumBackend
+from src.browser.backends.provider_factory import get_browser_backend
 from src.notifications.email_service import EmailConfig
 from src.web.server import create_app
 
 
 async def serve(port, check=False):
-    if os.getenv("AUTOBOT_STORAGE_BACKEND", "sqlite") != "sqlite":
-        raise SystemExit(
-            "Reviewed applications require SQLite. Use the staging command for PostgreSQL drafts."
-        )
     origin = f"http://127.0.0.1:{port}"
     os.environ.update(
         AUTOBOT_REVIEWED_APPLY="1", AUTOBOT_DESKTOP_CODES="1"
@@ -29,7 +25,7 @@ async def serve(port, check=False):
         print(
             f"Gmail disabled for this address. Set AUTOBOT_GMAIL_ORIGIN={origin} to use it."
         )
-    backend = ChromiumBackend(headless=os.getenv("AUTOBOT_HEADFUL") != "1")
+    backend = get_browser_backend(headless=os.getenv("AUTOBOT_HEADFUL") != "1")
     async with backend.reviewed_browser() as browser:
         if check:
             print("Chromium launch passed. No application queue opened.")

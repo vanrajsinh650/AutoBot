@@ -150,7 +150,7 @@ def target(conn, uid, key, *, expected_target=None):
                c.publication_precision,c.application_status,m.revision AS match_revision,
                m.eligibility,pref.screening_answers,pref.min_fit_threshold,c.title,
                coalesce(co.canonical_name,c.ats_tenant) company,c.location,c.country,c.apply_url,
-               c.ats_provider,c.ats_tenant,c.ats_job_id,b.board_url,m.generation,m.score,r.version,v.file_hash,v.file_path,v.version_name,
+               c.ats_provider,c.ats_tenant,c.ats_job_id,b.board_url,m.generation,m.score,r.version,v.file_hash,v.file_path,v.object_key,v.version_name,
                p.full_name,p.email,p.phone,p.linkedin_url,p.github_url,p.portfolio_url
         FROM job_matches m JOIN search_runs r ON r.user_id=m.user_id AND r.generation=m.generation
         JOIN canonical_jobs c ON c.job_id=substr(m.job_key,3)
@@ -297,6 +297,12 @@ def queue_action(uid, body, *, claim_inspection=False):
             for name in (row["before_png"], row["after_png"]):
                 if name and re.fullmatch("[a-f0-9]{32}[.]png", name):
                     (proof_dir(uid) / name).unlink(missing_ok=True)
+                    try:
+                        from src.storage.object_store import get_object_store
+
+                        get_object_store().delete(f"proofs/{uid}/{name}")
+                    except Exception:
+                        pass
             db.execute(
                 "update application_queue set before_png='',after_png='' where id=?",
                 (row["id"],),
@@ -669,6 +675,9 @@ def auto_enqueue_eligible(uid: int, max_batch: int = BATCH_SIZE) -> list[str]:
                 job = target(conn, uid, key)
             except ValueError:
                 continue
+            ok_scope, _ = dispatch.scope_matches(conf, job)
+            if not ok_scope:
+                continue
             consent = {"automatic": conf.get("scope_revision") or auto_preview(job, key)["revision"]}
             attempt = uuid.uuid4().hex
             conn.execute(
@@ -682,6 +691,24 @@ def auto_enqueue_eligible(uid: int, max_batch: int = BATCH_SIZE) -> list[str]:
             dispatch.event(conn, queued_row, "queued")
             queued_keys.append(key)
         return queued_keys
+
+
+def replenish_all_automatic(max_per_user: int = BATCH_SIZE) -> dict[int, list[str]]:
+    """Continuously enqueue fresh eligible vacancies for every authorized Automatic user."""
+    with get_db_connection() as conn:
+        user_rows = conn.execute(
+            "SELECT user_id FROM dispatch_policy WHERE application_mode='automatic' AND paused=0 AND authorized_at IS NOT NULL"
+        ).fetchall()
+    results: dict[int, list[str]] = {}
+    for row in user_rows:
+        uid = int(row["user_id"])
+        try:
+            queued = auto_enqueue_eligible(uid, max_batch=max_per_user)
+            if queued:
+                results[uid] = queued
+        except Exception:  # noqa: BLE001 - isolate one candidate from others
+            continue
+    return results
 
 
 def queue_snapshot(uid, cursor=None):
@@ -768,12 +795,16 @@ def claim(*, inspect_other_than=None, lane=None, pilot=None):
         raise ValueError("Pilot scope requires the sender lane.")
     with get_db_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        stale_where = "state IN ('inspecting','filling','sending','waiting_email','waiting_email_code') AND updated < unixepoch()-600"
+        stale_params: list = []
+        if pilot:
+            stale_where += " AND user_id=?"
+            stale_params.append(pilot.uid)
         stale = conn.execute(
-            """UPDATE application_queue SET state=CASE WHEN state IN ('sending','waiting_email','waiting_email_code') THEN 'uncertain' ELSE 'manual' END,
+            f"""UPDATE application_queue SET state=CASE WHEN state IN ('sending','waiting_email','waiting_email_code') THEN 'uncertain' ELSE 'manual' END,
             lease='',reason='lease_expired',detail='Worker interrupted. Check the employer portal before taking further action.'
-            WHERE state IN ('inspecting','filling','sending','waiting_email','waiting_email_code') AND updated < unixepoch()-600
-            AND (? IS NULL OR user_id=?) returning *""",
-            ((pilot.uid, pilot.uid) if pilot else (None, None)),
+            WHERE {stale_where} returning *""",
+            tuple(stale_params),
         ).fetchall()
         for row in stale:
             dispatch.event(conn, row, row["state"], row["detail"])
@@ -786,24 +817,49 @@ def claim(*, inspect_other_than=None, lane=None, pilot=None):
             return None
         if pilot is not None:
             pilot.audit(conn)
-        for row in conn.execute(
-            """select q.* from application_queue q left join dispatch_policy p on p.user_id=q.user_id
-            where q.state in ('queued','approved') and coalesce(p.paused,0)=0
-            and (? is null or q.user_id=?)
-            and (? is null or (state='queued' and instr(lower(target),?)!=1))
-            and (? is null or state=?) order by state='approved' desc,
-                case when q.state='queued' then (select count(*) from application_queue sampled
-                    where sampled.user_id=q.user_id and sampled.provider=q.provider and sampled.updated>unixepoch()-3600
-                    and sampled.state!='queued') end,updated,id""",
-            (
-                pilot.uid if pilot else None,
-                pilot.uid if pilot else None,
-                inspect_other_than,
-                inspect_other_than,
-                lane,
-                "approved" if lane == "sender" else "queued",
-            ),
-        ):
+        clauses = ["q.state in ('queued','approved')", "coalesce(p.paused,0)=0"]
+        params: list = []
+        if pilot:
+            clauses.append("q.user_id=?")
+            params.append(pilot.uid)
+        if inspect_other_than is not None:
+            clauses.append("(q.state='queued' and instr(lower(q.target),?)!=1)")
+            params.append(inspect_other_than)
+        if lane is not None:
+            clauses.append("q.state=?")
+            params.append("approved" if lane == "sender" else "queued")
+        where_sql = " AND ".join(clauses)
+        # Fair round-robin across user_id so no single candidate starves other active users
+        rows = conn.execute(
+            f"""
+            WITH ranked AS (
+                SELECT q.*,
+                       (
+                           SELECT COUNT(*) FROM application_queue active
+                           WHERE active.user_id=q.user_id
+                             AND active.state!='queued'
+                             AND active.updated>unixepoch()-3600
+                       ) AS user_recent_claims,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY q.user_id
+                           ORDER BY (q.state='approved') DESC,
+                                    CASE WHEN q.state='queued' THEN (
+                                        SELECT COUNT(*) FROM application_queue sampled
+                                        WHERE sampled.user_id=q.user_id AND sampled.provider=q.provider
+                                          AND sampled.updated>unixepoch()-3600 AND sampled.state!='queued'
+                                    ) ELSE 0 END ASC,
+                                    q.updated ASC, q.id ASC
+                       ) AS user_turn
+                FROM application_queue q
+                LEFT JOIN dispatch_policy p ON p.user_id=q.user_id
+                WHERE {where_sql}
+            )
+            SELECT * FROM ranked
+            ORDER BY (state='approved') DESC, user_recent_claims ASC, user_turn ASC, updated ASC, id ASC
+            """,
+            tuple(params),
+        ).fetchall()
+        for row in rows:
             if pilot is not None and not pilot.includes(row):
                 continue
             if row["state"] == "approved":
@@ -822,6 +878,13 @@ def claim(*, inspect_other_than=None, lane=None, pilot=None):
 
 
 def _claim_row(conn, row, lane):
+    if getattr(conn, "is_postgres", False):
+        locked = conn.execute(
+            "SELECT id FROM application_queue WHERE id=? AND state=? FOR UPDATE SKIP LOCKED",
+            (row["id"], row["state"]),
+        ).fetchone()
+        if not locked:
+            return None
     host = urlsplit(row["target"]).netloc.lower()
     if conn.execute(
         "select 1 from origin_cooldown where origin=? and until_ts>unixepoch()",
@@ -837,9 +900,11 @@ def _claim_row(conn, row, lane):
             return None
     task = conn.execute(
         """UPDATE application_queue SET state=case state when 'queued' then 'inspecting' else 'filling' end,
-        lease=?,updated=unixepoch() WHERE id=? returning *""",
-        (uuid.uuid4().hex, row["id"]),
+        lease=?,updated=unixepoch() WHERE id=? AND state=? returning *""",
+        (uuid.uuid4().hex, row["id"], row["state"]),
     ).fetchone()
+    if not task:
+        return None
     dispatch.event(conn, task, task["state"])
     return task
 

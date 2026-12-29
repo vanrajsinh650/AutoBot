@@ -286,15 +286,23 @@ async def get_proof_handler(request: web.Request) -> web.Response:
         return web.json_response({"error": "Invalid proof filename"}, status=400)
     from src.application.reviewed import proof_dir
     from src.browser.proof_audit import PROOF_DIR
+    from src.storage.object_store import get_object_store
+
     with get_db_connection() as conn:
         private = conn.execute("SELECT 1 FROM application_queue WHERE user_id=? AND ? IN (before_png,after_png)",
                                (user_id,filename)).fetchone()
         legacy = conn.execute("SELECT 1 FROM applications WHERE user_id=? AND proof_screenshot IN (?,?)",
                               (user_id,filename,"logs/proofs/"+filename)).fetchone()
-    proof_file = (proof_dir(user_id) if private else PROOF_DIR) / filename
-    if not (private or legacy) or proof_file.is_symlink() or not proof_file.is_file():
+    if not (private or legacy):
         return web.json_response({"error": "Proof screenshot not found"}, status=404)
-    return web.FileResponse(proof_file,headers={"Cache-Control":"private, no-store"})
+    proof_file = (proof_dir(user_id) if private else PROOF_DIR) / filename
+    if not proof_file.is_symlink() and proof_file.is_file():
+        return web.FileResponse(proof_file, headers={"Cache-Control": "private, no-store"})
+    if private:
+        raw = get_object_store().get_bytes(f"proofs/{user_id}/{filename}")
+        if raw is not None:
+            return web.Response(body=raw, content_type="image/png", headers={"Cache-Control": "private, no-store"})
+    return web.json_response({"error": "Proof screenshot not found"}, status=404)
 
 
 async def prepare_application_handler(request: web.Request) -> web.Response:

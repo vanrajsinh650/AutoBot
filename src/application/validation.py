@@ -60,6 +60,16 @@ def pass_a_expected_values(
     return ValidationReport(passed=not errors, pass_a_errors=errors)
 
 
+def _normalized_dest(url: str) -> tuple[str, str, str, str]:
+    parsed = urlsplit((url or "").strip())
+    return (
+        parsed.scheme.lower(),
+        parsed.netloc.lower(),
+        parsed.path.rstrip("/"),
+        parsed.query,
+    )
+
+
 def pass_b_actual_browser_values(
     *,
     fields: list[dict[str, Any]],
@@ -79,7 +89,13 @@ def pass_b_actual_browser_values(
     errors: list[str] = []
     if form_changed:
         errors.append("Conditional or dynamic form controls changed after filling.")
-    if current_url.rstrip("/") != expected_url.rstrip("/") or urlsplit(current_url).netloc != urlsplit(expected_url).netloc:
+    cur_dest = _normalized_dest(current_url)
+    exp_dest = _normalized_dest(expected_url)
+    if (
+        cur_dest[:3] != exp_dest[:3]
+        or (exp_dest[3] and cur_dest[3] != exp_dest[3])
+        or not cur_dest[1]
+    ):
         errors.append("Application destination changed unexpectedly.")
     if not file_ok:
         errors.append("Attached resume file name or SHA-256 digest does not match.")

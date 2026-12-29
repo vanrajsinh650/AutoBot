@@ -307,6 +307,11 @@ class ReviewedBrowser:
         return self.browser.is_connected()
 
     async def new_context(self, **options) -> BrowserContext:
+        import time
+        import uuid
+
+        started = time.monotonic()
+        sid = uuid.uuid4().hex[:16]
         context = await self.browser.new_context(**options)
 
         async def transport(route):
@@ -327,6 +332,24 @@ class ReviewedBrowser:
 
         await context.route("**/*", transport)
         await context.route_web_socket("**/*", lambda socket: socket.close())
+        orig_close = context.close
+
+        async def _tracked_close():
+            try:
+                return await orig_close()
+            finally:
+                from src.browser.backends.provider_factory import record_browser_usage
+
+                record_browser_usage(
+                    user_id=None,
+                    provider="chromium",
+                    action="task_context",
+                    session_id=sid,
+                    duration_ms=round((time.monotonic() - started) * 1000),
+                    success=True,
+                )
+
+        context.close = _tracked_close  # type: ignore[method-assign]
         return context
 
 

@@ -37,7 +37,7 @@ def staging_enabled() -> bool:
 
 def get_pg_dsn() -> str:
     """Build the Postgres DSN from environment variables (credentials come from env, never code)."""
-    dsn = os.environ.get("AUTOBOT_PG_DSN", "").strip()
+    dsn = (os.environ.get("DATABASE_URL") or os.environ.get("AUTOBOT_PG_DSN") or "").strip()
     if dsn:
         return dsn
     host = os.environ.get("AUTOBOT_PG_HOST", "127.0.0.1")

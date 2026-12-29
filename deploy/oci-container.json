@@ -7,13 +7,35 @@
   },
   "containers": [
     {
-      "displayName": "autobot-worker-api",
+      "displayName": "autobot-api",
       "imageUrl": "ghcr.io/your-org/autobot-execution-backend:latest",
+      "command": ["python", "-m", "src.web.server"],
       "environmentVariables": {
+        "AUTOBOT_ENV": "production",
+        "AUTOBOT_HOST": "0.0.0.0",
+        "PORT": "8000",
         "AUTOBOT_STORAGE_BACKEND": "postgres",
+        "AUTOBOT_STRICT_AUTH": "1",
         "AUTOBOT_REVIEWED_APPLY": "1",
         "AUTOBOT_LIVE_SEND": "0",
         "AUTOBOT_BROWSER_PROVIDER": "cloudflare",
+        "AUTOBOT_OBJECT_STORE_BACKEND": "s3",
+        "GROQ_MODEL": "openai/gpt-oss-20b",
+        "GROQ_FALLBACK_MODEL": "openai/gpt-oss-120b"
+      }
+    },
+    {
+      "displayName": "autobot-worker",
+      "imageUrl": "ghcr.io/your-org/autobot-execution-backend:latest",
+      "command": ["python", "-m", "src.application.worker"],
+      "environmentVariables": {
+        "AUTOBOT_ENV": "production",
+        "AUTOBOT_STORAGE_BACKEND": "postgres",
+        "AUTOBOT_STRICT_AUTH": "1",
+        "AUTOBOT_REVIEWED_APPLY": "1",
+        "AUTOBOT_LIVE_SEND": "0",
+        "AUTOBOT_BROWSER_PROVIDER": "cloudflare",
+        "AUTOBOT_OBJECT_STORE_BACKEND": "s3",
         "GROQ_MODEL": "openai/gpt-oss-20b",
         "GROQ_FALLBACK_MODEL": "openai/gpt-oss-120b"
       }

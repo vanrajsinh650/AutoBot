@@ -29,12 +29,13 @@ from src.application.reviewed import (
     claim,
     enabled,
     proof_dir,
+    replenish_all_automatic,
     suggest_screening_answers,
     validate_current,
 )
 from src.application.screening import valid_city
 from src.application.validation import pass_a_expected_values, pass_b_actual_browser_values
-from src.browser.backends.chromium_backend import ChromiumBackend
+from src.browser.backends.provider_factory import get_browser_backend
 from src.notifications.email_service import EmailNotificationService
 from src.storage.db import get_candidate_profile, get_db_connection, get_profile_facts, init_db
 from src.utils.logger import logger
@@ -425,9 +426,17 @@ async def fill_and_check(page, job, task):
     pass_a = pass_a_expected_values(job, fields, answers, authorized=True)
     if not pass_a.passed:
         raise Manual(pass_a.errors[0])
-    contents = Path(job["file_path"]).read_bytes()
-    if hashlib.sha256(contents).hexdigest() != job["file_hash"]:
-        raise Manual("Resume contents changed.")
+    from src.storage.object_store import materialize_object
+
+    try:
+        with materialize_object(
+            local_path=job["file_path"],
+            object_key=job.get("object_key", ""),
+            expected_sha256=job["file_hash"],
+        ) as resume_file:
+            contents = resume_file.read_bytes()
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        raise Manual("Resume contents changed or missing.") from exc
     for field, value in zip(fields, answers, strict=True):
         elem = controls.nth(field["indices"][0])
         kind = field["type"]
@@ -592,6 +601,11 @@ async def fill_and_check(page, job, task):
             expected[name] = await elem.input_value()
         else:
             expected[name] = value.replace("\r\n", "\n")
+    try:
+        ADAPTERS[job["ats_provider"]].validate({**job, "apply_url": page.url})
+    except ValueError as exc:
+        raise Manual(str(exc)) from exc
+    expected_target = urlsplit(ADAPTERS[job["ats_provider"]].inspect_url(job["apply_url"]))._replace(fragment="").geturl()
     pass_b = pass_b_actual_browser_values(
         fields=fields,
         answers=answers,
@@ -599,7 +613,7 @@ async def fill_and_check(page, job, task):
         validity_ok=validity_ok,
         file_ok=file_ok,
         current_url=page.url,
-        expected_url=urlsplit(job["apply_url"])._replace(fragment="").geturl() if False else page.url,
+        expected_url=expected_target,
         form_changed=form_changed,
     )
     if not pass_b.passed:
@@ -681,6 +695,12 @@ async def screenshot(page, uid):
     with (folder / name).open("xb") as f:
         os.fchmod(f.fileno(), 0o600)
         f.write(data)
+    try:
+        from src.storage.object_store import get_object_store
+
+        get_object_store().put_bytes(f"proofs/{uid}/{name}", data, content_type="image/png")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to mirror proof to object storage (%s)", type(exc).__name__)
     return name
 
 
@@ -1387,28 +1407,80 @@ async def process_claim(browser, row):
     return True
 
 
-async def run_lanes(browser):
-    """Never let a slow inspection block the sender or claim an approval."""
+def write_worker_heartbeat(
+    worker_id: str,
+    *,
+    lane: str = "all",
+    provider: str = "chromium",
+    active_claims: int = 0,
+    status: str = "running",
+    detail: str = "",
+) -> None:
+    try:
+        with get_db_connection() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO worker_heartbeats(
+                    worker_id, lane, provider, status, active_claims, last_seen_at, detail
+                ) VALUES (?, ?, ?, ?, ?, unixepoch(), ?)
+                """,
+                (worker_id, lane, provider, status, active_claims, detail[:200]),
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def run_lanes(browser, *, worker_id: str | None = None):
+    """Run sender, inspector, heartbeat, and continuous automatic queue replenishment lanes."""
+    wid = worker_id or f"worker-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    provider = getattr(browser, "provider_name", os.getenv("AUTOBOT_BROWSER_PROVIDER", "chromium"))
+    active_claims = 0
 
     async def run(lane):
+        nonlocal active_claims
         while browser.is_connected():
             try:
                 row = claim(lane=lane)
                 if row:
-                    await process_claim(browser, row)
+                    active_claims += 1
+                    try:
+                        await process_claim(browser, row)
+                    finally:
+                        active_claims = max(0, active_claims - 1)
                     continue
-            except sqlite3.OperationalError as exc:
-                if "locked" not in str(exc).lower():
-                    raise
-            except ValueError as exc:
-                if str(exc) != "Application no longer active.":
-                    raise
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "locked" in msg or "deadlock" in msg or "serialization" in msg:
+                    await asyncio.sleep(0.5)
+                    continue
+                if isinstance(exc, ValueError) and str(exc) == "Application no longer active.":
+                    continue
+                raise
             await asyncio.sleep(2)
 
-    async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(run("sender"))
-        for _ in range(1 if os.getenv("AUTOBOT_HEADFUL") == "1" else 2):
-            tasks.create_task(run("inspector"))
+    async def heartbeat_loop():
+        while browser.is_connected():
+            write_worker_heartbeat(wid, lane="all", provider=provider, active_claims=active_claims, status="running")
+            await asyncio.sleep(15)
+
+    async def replenish_loop():
+        while browser.is_connected():
+            try:
+                await asyncio.to_thread(replenish_all_automatic)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Automatic queue replenishment error (%s)", type(exc).__name__)
+            await asyncio.sleep(15)
+
+    write_worker_heartbeat(wid, lane="all", provider=provider, active_claims=0, status="running")
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(run("sender"))
+            for _ in range(1 if os.getenv("AUTOBOT_HEADFUL") == "1" else 2):
+                tasks.create_task(run("inspector"))
+            tasks.create_task(heartbeat_loop())
+            tasks.create_task(replenish_loop())
+    finally:
+        write_worker_heartbeat(wid, lane="all", provider=provider, active_claims=0, status="stopped")
 
 
 async def main():
@@ -1418,10 +1490,23 @@ async def main():
     if not enabled():
         raise SystemExit("Enable strict authentication and reviewed apply first.")
     init_db()
-    backend = ChromiumBackend(headless=os.getenv("AUTOBOT_HEADFUL") != "1")
-    async with backend.reviewed_browser() as browser:
-        await run_lanes(browser)
-        raise SystemExit("Chromium disconnected. Check pending applications.")
+    provider_name = os.getenv("AUTOBOT_BROWSER_PROVIDER", "chromium")
+    attempts = 0
+    while attempts < 5:
+        backend = get_browser_backend(provider_name, headless=os.getenv("AUTOBOT_HEADFUL") != "1")
+        try:
+            async with backend.reviewed_browser() as browser:
+                attempts = 0
+                await run_lanes(browser)
+        except Exception as exc:  # noqa: BLE001
+            attempts += 1
+            logger.warning("Browser session interrupted (%s); recovery attempt %d/5", type(exc).__name__, attempts)
+            await asyncio.sleep(min(10, attempts * 2))
+            continue
+        attempts += 1
+        logger.warning("Browser disconnected (%s); recovery attempt %d/5", provider_name, attempts)
+        await asyncio.sleep(min(10, attempts * 2))
+    raise SystemExit("Browser disconnected repeatedly. Check provider connectivity and pending applications.")
 
 
 if __name__ == "__main__":

@@ -38,11 +38,13 @@ from src.storage.db import (
 # ── Unified v1 Free ATS Endpoints ─────────────────────────────────
 
 async def v1_free_ats_providers_handler(request: web.Request) -> web.Response:
+    from src.application.providers import capability_matrix
+
     user_id = get_current_user_id(request)
     if not user_id:
         return web.json_response({"error": "Authentication required"}, status=401)
     data = await asyncio.to_thread(list_free_ats_providers)
-    return web.json_response(data)
+    return web.json_response({**data, "capabilities": capability_matrix()})
 
 
 async def v1_free_ats_jobs_handler(request: web.Request) -> web.Response:

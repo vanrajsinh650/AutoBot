@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 import os
 import time
 import uuid
@@ -25,20 +26,17 @@ def record_browser_usage(
     success: bool,
     error_detail: str = "",
 ) -> None:
-    try:
-        from src.storage.db import get_db_connection
+    from src.browser.backends.provider_factory import record_browser_usage as _record
 
-        with get_db_connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO browser_usage_logs(
-                    user_id, provider, action, session_id, duration_ms, success, error_detail, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (user_id, provider, action, session_id, duration_ms, int(success), error_detail[:300], int(time.time())),
-            )
-    except Exception:  # noqa: BLE001
-        pass
+    _record(
+        user_id=user_id,
+        provider=provider,
+        action=action,
+        session_id=session_id,
+        duration_ms=duration_ms,
+        success=success,
+        error_detail=error_detail,
+    )
 
 
 class CloudflareBrowserBackend(BrowserBackend):
@@ -118,6 +116,26 @@ class CloudflareBrowserBackend(BrowserBackend):
 
     async def is_healthy(self) -> bool:
         return bool(self._browser and self._browser.is_connected())
+
+    @asynccontextmanager
+    async def reviewed_browser(self):
+        """Yield a lazy remote CDP browser handle that only acquires Cloudflare Browser Run per claimed task."""
+        if not self.is_configured():
+            raise ValueError("Cloudflare Browser Run requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.")
+        from src.browser.backends.provider_factory import RemoteReviewedBrowser
+
+        mgr = RemoteReviewedBrowser(
+            lambda: CloudflareBrowserBackend(
+                account_id=self._account_id,
+                api_token=self._api_token,
+                cdp_url=self._explicit_cdp,
+                user_id=self._user_id,
+                timeout_ms=self._timeout_ms,
+            ),
+            self.backend_name,
+        )
+        async with mgr.session_scope() as browser:
+            yield browser
 
     async def close(self) -> None:
         duration_ms = round((time.monotonic() - self._started_at) * 1000) if self._started_at else 0

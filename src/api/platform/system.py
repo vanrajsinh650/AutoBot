@@ -39,12 +39,15 @@ from src.utils.logger import logger
 
 
 async def get_architecture_handler(request: web.Request) -> web.Response:
-    """Self-describing architectural map of the 3 separated job-source APIs + platform APIs."""
+    """Self-describing architectural map of the 3 separated job-source APIs + platform APIs + ATS capability matrix."""
+    from src.application.providers import capability_matrix
     from src.application.reviewed import enabled
+
     return web.json_response({
         "service": "AutoBot",
         "mode": "reviewed_apply" if enabled() else "review_only",
         "captcha_hold": "Manual verification required on challenged forms.",
+        "provider_capabilities": capability_matrix(),
         "job_source_apis": {
             "linkedin": {
                 "base_path": "/api/v1/linkedin",
@@ -407,6 +410,69 @@ async def ats_webhook_handler(request: web.Request) -> web.Response:
     return web.json_response({"status": "ignored", "reason": "No actionable job payload fields"})
 
 
+async def get_readiness_handler(request: web.Request) -> web.Response:
+    """Verify real database connectivity, object storage, browser provider, worker heartbeat, and queue health."""
+    import time
+
+    from src.browser.backends.provider_factory import get_browser_backend
+    from src.storage.db import is_pg_backend
+    from src.storage.object_store import get_object_store
+
+    checks: dict[str, Any] = {
+        "database": {"ok": False, "backend": "postgres" if is_pg_backend() else "sqlite"},
+        "object_store": {"ok": False},
+        "browser": {"provider": os.getenv("AUTOBOT_BROWSER_PROVIDER", "chromium"), "configured": False},
+        "worker": {"alive": False, "active_workers": 0, "stale_after_seconds": 90},
+        "queue": {"queued": 0, "review": 0, "uncertain": 0, "stale_leases": 0},
+    }
+    now_ts = int(time.time())
+    try:
+        with get_db_connection() as conn:
+            conn.execute("SELECT 1").fetchone()
+            checks["database"]["ok"] = True
+            hb_rows = conn.execute(
+                "SELECT worker_id, lane, provider, status, active_claims, last_seen_at FROM worker_heartbeats WHERE last_seen_at >= ?",
+                (now_ts - 90,),
+            ).fetchall()
+            checks["worker"]["active_workers"] = len(hb_rows)
+            checks["worker"]["alive"] = len(hb_rows) > 0
+            checks["worker"]["workers"] = [dict(r) for r in hb_rows]
+            q_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) FILTER (WHERE state='queued') AS queued,
+                    COUNT(*) FILTER (WHERE state='review') AS review,
+                    COUNT(*) FILTER (WHERE state='uncertain') AS uncertain,
+                    COUNT(*) FILTER (WHERE state IN ('inspecting','filling','sending') AND updated < ?) AS stale_leases
+                FROM application_queue
+                """,
+                (now_ts - 600,),
+            ).fetchone()
+            if q_row:
+                checks["queue"] = {k: int(q_row[k] or 0) for k in ("queued", "review", "uncertain", "stale_leases")}
+    except Exception as exc:  # noqa: BLE001
+        checks["database"]["error"] = type(exc).__name__
+
+    try:
+        checks["object_store"] = get_object_store().health_check()
+    except Exception as exc:  # noqa: BLE001
+        checks["object_store"] = {"ok": False, "error": type(exc).__name__}
+
+    try:
+        backend = get_browser_backend()
+        configured = True if backend.backend_name == "chromium" else bool(getattr(backend, "is_configured", lambda: False)())
+        checks["browser"] = {"provider": backend.backend_name, "configured": configured}
+    except Exception as exc:  # noqa: BLE001
+        checks["browser"]["error"] = type(exc).__name__
+
+    require_worker = os.getenv("AUTOBOT_REQUIRE_WORKER_HEARTBEAT") == "1"
+    ready = bool(checks["database"]["ok"] and checks["object_store"].get("ok"))
+    if require_worker:
+        ready = ready and bool(checks["worker"]["alive"] and checks["browser"]["configured"])
+
+    return web.json_response({"ready": ready, "checks": checks}, status=200 if ready else 503)
+
+
 async def get_metrics_handler(request: web.Request) -> web.Response:
     from src.browser.backends.provider_factory import browser_usage_summary
     from src.utils.groq_client import groq_usage_summary
@@ -420,6 +486,10 @@ async def get_metrics_handler(request: web.Request) -> web.Response:
 
 def register_routes(app: web.Application) -> None:
     app.router.add_get("/api/v1/architecture", get_architecture_handler)
+    app.router.add_get("/api/v1/system/health", get_readiness_handler)
+    app.router.add_get("/api/v1/system/ready", get_readiness_handler)
+    app.router.add_get("/healthz", get_readiness_handler)
+    app.router.add_get("/readyz", get_readiness_handler)
     app.router.add_get("/api/v1/system/status", get_status)
     app.router.add_get("/api/v1/system/stats", get_stats_handler)
     app.router.add_get("/api/v1/system/metrics", get_metrics_handler)

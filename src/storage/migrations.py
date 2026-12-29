@@ -8,7 +8,7 @@ from datetime import datetime
 
 from src.utils.logger import logger
 
-CURRENT_SCHEMA_VERSION = 18
+CURRENT_SCHEMA_VERSION = 19
 
 
 def _ensure_v18_production_engine(conn: sqlite3.Connection) -> None:
@@ -95,6 +95,30 @@ def _ensure_v18_production_engine(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE candidate_profiles ADD COLUMN {col} {ddl}")
 
 
+    _ensure_v19_readiness_and_storage(conn)
+
+
+def _ensure_v19_readiness_and_storage(conn: sqlite3.Connection) -> None:
+    """v19 schema: worker heartbeats, object storage resume keys, browser cost telemetry."""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS worker_heartbeats (
+            worker_id     TEXT PRIMARY KEY,
+            lane          TEXT NOT NULL DEFAULT 'all',
+            provider      TEXT NOT NULL DEFAULT 'chromium',
+            status        TEXT NOT NULL DEFAULT 'running',
+            active_claims INTEGER NOT NULL DEFAULT 0,
+            last_seen_at  INTEGER NOT NULL,
+            detail        TEXT NOT NULL DEFAULT ''
+        )
+    """)
+    bul_cols = {r[1] for r in conn.execute("PRAGMA table_info(browser_usage_logs)")}
+    if "estimated_cost_usd" not in bul_cols:
+        conn.execute("ALTER TABLE browser_usage_logs ADD COLUMN estimated_cost_usd REAL NOT NULL DEFAULT 0.0")
+    rv_cols = {r[1] for r in conn.execute("PRAGMA table_info(resume_versions)")}
+    if "object_key" not in rv_cols:
+        conn.execute("ALTER TABLE resume_versions ADD COLUMN object_key TEXT NOT NULL DEFAULT ''")
+
+
 def _review_storage(conn: sqlite3.Connection) -> None:
     """Complete early v15 databases without rebuilding the live job catalog."""
     columns = {row[1] for row in conn.execute("pragma table_info(review_memory)")}
@@ -133,13 +157,14 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
 
     if conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('schema_migrations','review_memory','application_queue','origin_cooldown','canonical_jobs','company_aliases','jobs')").fetchone()[0] == 7 and conn.execute(
-        "SELECT 1 FROM schema_migrations WHERE version IN (15,16,17)"
+        "SELECT 1 FROM schema_migrations WHERE version IN (15,16,17,18)"
     ).fetchone():
         with conn:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
             _review_storage(conn)
             _ensure_v18_production_engine(conn)
+            _ensure_v19_readiness_and_storage(conn)
             conn.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?)",
                          (CURRENT_SCHEMA_VERSION, datetime.now().isoformat(), "Production engine: provenance, modes, attention reuse, usage metrics"))
         return
@@ -1105,6 +1130,7 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         PRIMARY KEY(user_id,scope))""")
     _review_storage(conn)
     _ensure_v18_production_engine(conn)
+    _ensure_v19_readiness_and_storage(conn)
     conn.execute("""CREATE TABLE IF NOT EXISTS origin_cooldown(
         origin TEXT PRIMARY KEY, until_ts INTEGER NOT NULL)""")
     queue_columns = {r[1] for r in conn.execute("PRAGMA table_info(application_queue)")}

@@ -4,10 +4,12 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 
 from src.discovery.models import EmploymentType, NormalizedJob, SourceType
 from src.discovery.registry import JobDiscoveryEngine
@@ -80,16 +82,25 @@ def store_resume(uid, path, filename, *, discover=True):
         raise ValueError("Empty resume")
     profile = parse_structured_profile(chunks)
     now = datetime.now().isoformat()
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    raw_bytes = path.read_bytes()
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    from src.storage.object_store import get_object_store
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).name).strip("._") or "resume.pdf"
+    object_key = get_object_store().put_bytes(
+        f"resumes/{uid}/{digest[:16]}_{safe_name}",
+        raw_bytes,
+        content_type="application/pdf" if safe_name.lower().endswith(".pdf") else "application/octet-stream",
+    )
     init_db()
     with get_db_connection() as conn:
         conn.execute("UPDATE resume_versions SET is_active=0 WHERE user_id=?", (uid,))
         version = conn.execute(
             """
-            INSERT INTO resume_versions(user_id,version_name,file_path,file_hash,parsed_data,created_at)
-            VALUES(?,?,?,?,?,?)
+            INSERT INTO resume_versions(user_id,version_name,file_path,file_hash,parsed_data,created_at,object_key)
+            VALUES(?,?,?,?,?,?,?)
         """,
-            (uid, filename, str(path), digest, json.dumps(profile), now),
+            (uid, filename, str(path), digest, json.dumps(profile), now, object_key),
         ).lastrowid
         write_profile(conn, uid, profile)
         changed_facts = sync_profile_facts(conn, uid, version, profile.get("facts") or [])

@@ -57,6 +57,38 @@ def policy(db, uid):
     return d
 
 
+def scope_matches(conf: dict[str, Any], job: dict[str, Any]) -> tuple[bool, str]:
+    """Verify a candidate's authorized Automatic mode scope matches the job & resume version."""
+    if conf.get("application_mode") != "automatic" or not conf.get("authorized_at"):
+        return False, "Automatic mode is not authorized."
+    try:
+        raw_scope = json.loads(conf.get("auto_scope") or "{}")
+    except (ValueError, TypeError):
+        raw_scope = {}
+    if not isinstance(raw_scope, dict):
+        return True, ""
+    pinned_ver = raw_scope.get("resume_version")
+    if pinned_ver is not None and str(pinned_ver).strip():
+        try:
+            if int(job.get("version") or 0) != int(pinned_ver):
+                return False, "Active resume version changed after authorization."
+        except (ValueError, TypeError):
+            pass
+    roles = [str(r).strip().casefold() for r in (raw_scope.get("roles") or []) if str(r).strip()]
+    if roles:
+        title = str(job.get("title") or "").casefold()
+        if not any(r in title or title in r for r in roles):
+            return False, "Job title outside authorized Automatic scope."
+    min_score = raw_scope.get("min_score")
+    if min_score is not None:
+        try:
+            if float(job.get("score") or 0.0) < float(min_score):
+                return False, "Match score below authorized Automatic scope threshold."
+        except (ValueError, TypeError):
+            pass
+    return True, ""
+
+
 def totals(db, uid, conf):
     start, end = window(conf["zone"])
     used, confirmed = db.execute(
@@ -251,12 +283,19 @@ def reserve(task):
         uid = row["user_id"]
         job = validate_current(db, row)
         check_approval(row, job)
-        if (
-            row["signature"] != task["signature"]
-            or hashlib.sha256(Path(job["file_path"]).read_bytes()).hexdigest()
-            != job["file_hash"]
-        ):
+        from src.storage.object_store import materialize_object
+
+        if row["signature"] != task["signature"]:
             raise ValueError("Resume or approval changed.")
+        try:
+            with materialize_object(
+                local_path=job["file_path"],
+                object_key=job.get("object_key", ""),
+                expected_sha256=job["file_hash"],
+            ):
+                pass
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("Resume or approval changed.") from exc
         conf = policy(db, uid)
         used, verified = totals(db, uid, conf)
         if db.execute(
@@ -274,12 +313,12 @@ def reserve(task):
             from src.application.reviewed import auto_preview
 
             per_job_rev = auto_preview(job, row["job_key"])["revision"]
-            if form_meta["automatic"] != per_job_rev and (
-                conf.get("application_mode") != "automatic"
-                or not conf.get("authorized_at")
-                or form_meta["automatic"] != conf.get("scope_revision")
-            ):
-                raise ValueError("Automatic mode authorization revoked.")
+            if form_meta["automatic"] != per_job_rev:
+                if form_meta["automatic"] != conf.get("scope_revision"):
+                    raise ValueError("Automatic mode authorization revoked.")
+                ok_scope, scope_err = scope_matches(conf, job)
+                if not ok_scope:
+                    raise ValueError(scope_err)
         for alias in job_keys(db, job):
             db.execute(
                 "insert into dispatch_keys values(?,?,?)", (uid, alias, row["attempt"])

@@ -88,6 +88,13 @@ def scope(uid, field, location, employer, country):
 
 
 def _has_table(db, name: str) -> bool:
+    if getattr(db, "is_postgres", False):
+        return bool(
+            db.execute(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=?",
+                (name,),
+            ).fetchone()
+        )
     return bool(db.execute("select 1 from sqlite_master where type='table' and name=?", (name,)).fetchone())
 
 

@@ -3833,6 +3833,14 @@
       if (me?.strict) loadMailbox();
     } catch (err) {
       if (err.status === 401) return showAuth();
+      if (err.status === 502 || err.status === 503 || err.status >= 500) {
+        if ($("#engine-mode-summary")) $("#engine-mode-summary").textContent = "Backend offline — execution disabled";
+        if ($("#eng-confirmed")) $("#eng-confirmed").textContent = "—";
+        if ($("#btn-engine-pause-toggle")) $("#btn-engine-pause-toggle").disabled = true;
+        if ($("#btn-engine-mode-toggle")) $("#btn-engine-mode-toggle").disabled = true;
+        toast(err.message || "Execution backend is unavailable.", "error");
+        return;
+      }
     }
     if ($("#account-logout")) {
       $("#account-logout").onclick = async () => { await post("/api/auth/logout", {}); location.reload(); };
