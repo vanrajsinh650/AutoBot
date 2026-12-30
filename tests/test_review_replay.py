@@ -170,8 +170,25 @@ async def test_native_checkbox_group_and_no_extra_payload(tmp_path, monkeypatch)
             "form": json.dumps({"fields": fields}),
             "answers": json.dumps(["ada@example.org", "cv.txt", "Yes", "Yes"]),
         }
-        _, expected = await worker.fill_and_check(page, job, task)
+        events = []
+        orig_inspect = worker.inspect
+
+        async def tracked_inspect(*args, **kwargs):
+            events.append(("inspect", list(events)))
+            return await orig_inspect(*args, **kwargs)
+
+        monkeypatch.setattr(worker, "inspect", tracked_inspect)
+        _, expected = await worker.fill_and_check(
+            page, job, task, on_start_filling=lambda: events.append(("start_filling",))
+        )
+        # First inspect (read-only) must run BEFORE start_filling; re-inspect runs AFTER.
+        assert events[0][0] == "inspect" and events[1][0] == "start_filling" and events[2][0] == "inspect"
         assert expected["skills"] == ["sql", "py"]
+        assert worker._structural_fields(
+            [{"label": "Phone", "constraints": [None, None, None, None, "255", None, None]}]
+        ) == worker._structural_fields(
+            [{"label": "Phone", "constraints": [None, None, None, None, "255", None, "off"]}]
+        )
         body = (
             b'--b\r\nContent-Disposition: form-data; name="skills"\r\n\r\nsql\r\n'
             b'--b\r\nContent-Disposition: form-data; name="skills"\r\n\r\npy\r\n--b--\r\n'
@@ -246,3 +263,114 @@ def test_migration_preserves_old_lock_and_receipt():
         ] == [("uncertain", "", ""), ("submitted", "fixture proof", "")]
         assert not db.execute("pragma foreign_key_check").fetchall()
     assert not reviewed.claim(lane="sender")
+
+
+@pytest.mark.asyncio
+async def test_verification_and_blocker_distinction(tmp_path, monkeypatch):
+    """Distinguish passive security scripts from interactive CAPTCHA, employer blocks, and Pinpoint forms."""
+    await seed(tmp_path, monkeypatch)
+    from src.application.reviewed import list_tasks, queue_action
+    from src.application.worker import work_once
+
+    # 1. Passive security script reference alone on an ordinary POST form must NOT false-positive as CAPTCHA.
+    passive_html = """<form method="POST" enctype="multipart/form-data">
+      <label>Email<input name="contact" required type="email"></label>
+      <label>Resume<input name="cv" required type="file"></label>
+      <script src="https://www.recaptcha.net/recaptcha/enterprise.js?render=test"></script>
+      <button>Submit application</button></form>"""
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        original = browser.new_context
+
+        async def context_passive(**kwargs):
+            ctx = await original(**kwargs)
+            await ctx.route(
+                "**/*",
+                lambda route: route.fulfill(
+                    content_type="text/html",
+                    body="<h1>Application submitted!</h1><p>Confirmation ID: PASSIVE99</p>",
+                )
+                if (route.request.method == "POST" and "jobs.lever.co" in route.request.url)
+                else (
+                    route.fulfill(content_type="text/html", body=passive_html)
+                    if "jobs.lever.co" in route.request.url
+                    else route.fallback()
+                ),
+            )
+            return ctx
+
+        monkeypatch.setattr(browser, "new_context", context_passive)
+        queue_action(1, {"action": "inspect", "items": [{"key": "c:x"}]})
+        assert await work_once(browser)
+        item = list_tasks(1)[0]
+        assert item["state"] == "review"
+        queue_action(
+            1,
+            {
+                "action": "approve",
+                "items": [
+                    {
+                        "key": "c:x",
+                        "review": item["form"]["review"],
+                        "answers": ["ada@example.org", "cv.txt"],
+                        "confirmed": True,
+                    }
+                ],
+            },
+        )
+        assert await work_once(browser)
+        result = list_tasks(1)[0]
+        assert result["state"] == "submitted"
+        assert "PASSIVE99" in result["receipt"]
+        await browser.close()
+
+    # 2. HTTP 403 explicit block must classify cleanly as employer_blocked.
+@pytest.mark.asyncio
+async def test_employer_403_and_pinpoint_support(tmp_path, monkeypatch):
+    await seed(tmp_path, monkeypatch)
+    from src.application.reviewed import list_tasks, queue_action
+    from src.application.worker import work_once
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        original = browser.new_context
+
+        async def context_403(**kwargs):
+            ctx = await original(**kwargs)
+            await ctx.route(
+                "**/*",
+                lambda route: route.fulfill(status=403, content_type="text/html", body="<h1>Access Denied</h1>")
+                if "jobs.lever.co" in route.request.url
+                else route.fallback(),
+            )
+            return ctx
+
+        monkeypatch.setattr(browser, "new_context", context_403)
+        queue_action(1, {"action": "inspect", "items": [{"key": "c:x"}]})
+        assert await work_once(browser)
+        result = list_tasks(1)[0]
+        assert result["state"] == "manual"
+        assert result["reason"] == "employer_blocked"
+        await browser.close()
+
+    # 3. Pinpoint form with static hidden metadata + Rails checkbox "0" prefix submits cleanly.
+    from src.application.providers import ADAPTERS
+    from src.application.worker import matches_payload
+
+    assert ADAPTERS["pinpoint"].identify(
+        {
+            "apply_url": "https://davies.pinpointhq.com/en/postings/6466874d-276b-4cdb-91dc-899da7b7aed2/applications/new",
+            "ats_tenant": "davies",
+            "ats_job_id": "114598",
+        }
+    )
+    assert ADAPTERS["pinpoint"].submission_supported is True
+    assert matches_payload(
+        "multipart/form-data; boundary=b",
+        (
+            b'--b\r\nContent-Disposition: form-data; name="application[process_information]"\r\n\r\n0\r\n'
+            b'--b\r\nContent-Disposition: form-data; name="application[process_information]"\r\n\r\n1\r\n--b--\r\n'
+        ),
+        {"application[process_information]": ["0", "1"]},
+    )

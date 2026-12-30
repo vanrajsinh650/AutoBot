@@ -61,3 +61,8 @@
 .queue-group p {margin:6px 0; line-height:1.5}
 #question-groups label {display:block; padding-block:8px}
 #question-groups .input, #question-groups .select {width:min(100%,440px)}
+.status-breakdown-strip {display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border)}
+.status-pill {display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:999px; font-size:12px; line-height:1.2; white-space:nowrap; border:1px solid var(--border); background:var(--surface); color:var(--text)}
+.status-pill.is-confirmed, .status-pill.is-auto, .status-pill.is-assisted {border-color:rgba(16,185,129,.45); background:rgba(16,185,129,.10)}
+.status-pill.is-verify, .status-pill.is-missing, .status-pill.is-uncertain {border-color:rgba(217,119,6,.45); background:rgba(217,119,6,.10)}
+.status-pill.is-blocked, .status-pill.is-unsupported {border-color:rgba(225,29,72,.45); background:rgba(225,29,72,.10)}

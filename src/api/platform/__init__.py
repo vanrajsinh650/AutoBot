@@ -5,6 +5,7 @@ from aiohttp import web
 from src.api.platform import (
     applications,
     auth,
+    extension,
     mailbox,
     matching,
     notifications,
@@ -19,6 +20,7 @@ def register_routes(app: web.Application) -> None:
     mailbox.register_routes(app)
     matching.register_routes(app)
     applications.register_routes(app)
+    extension.register_routes(app)
     notifications.register_routes(app)
     system.register_routes(app)
 
@@ -26,6 +28,7 @@ def register_routes(app: web.Application) -> None:
 __all__ = [
     "applications",
     "auth",
+    "extension",
     "mailbox",
     "matching",
     "notifications",

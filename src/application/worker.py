@@ -45,14 +45,35 @@ class Manual(Exception):
     pass
 
 
-CHALLENGE = 'iframe[src*="captcha"],iframe[src*="challenges.cloudflare"],.cf-turnstile,.g-recaptcha,.h-captcha,input[type=password]'
+CHALLENGE = '.cf-turnstile,.g-recaptcha,.h-captcha,iframe[src*="bframe"]:visible,iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare"],input[type=password]'
 BLOCKED = re.compile(
-    r"verify (?:that )?you are human|security check|captcha|sign in to apply|access denied",
+    r"verify (?:that )?you are human|complete (?:the )?(?:captcha|security check)|sign in to apply",
+    re.IGNORECASE,
+)
+EMPLOYER_BLOCKED = re.compile(
+    r"access denied|you have been blocked|sorry, you have been blocked|request blocked|automated (?:requests?|submissions?) (?:are )?not (?:permitted|allowed)",
     re.IGNORECASE,
 )
 ERROR = re.compile(
     r"something went wrong|submission failed|already applied|invalid field|please correct|required field is missing|unable to submit|error processing your application",
     re.IGNORECASE,
+)
+
+LEVER_SAFE_HIDDEN = {
+    "selectedLocation",
+    "accountId",
+    "linkedInData",
+    "origin",
+    "referer",
+    "timezone",
+    "socialReferralKey",
+    "socialSource",
+    "resumeStorageId",
+    "h-captcha-response",
+    "source",
+}
+PINPOINT_SAFE_HIDDEN = re.compile(
+    r"^(?:application_form\[linkedin_url\]|application_form\[equality_monitoring_options\]\[\]|application_form\[application\]\[(?:uuid|phone_iso2|country)\]|application_form\[application\]\[answers_attributes\]\[\d+\]\[(?:title|additional_information|question_type|question_id)\]|application\[process_information\])$"
 )
 CONFIRM = {
     "lever": r"application submitted!?|thanks for applying!?",
@@ -91,6 +112,13 @@ async def combo_options(page, elem):
     for delay in (150, 350, 700, 1200, 1900, 2600, 3200):
         if await elem.get_attribute("aria-expanded") != "true":
             await elem.click()
+        if await elem.get_attribute("aria-expanded") != "true":
+            ctrl = elem.locator('xpath=ancestor::div[contains(@class,"select__control")][1]')
+            if await ctrl.count():
+                try:
+                    await ctrl.first.click(timeout=500)
+                except BrowserError:
+                    pass
         if await elem.get_attribute("aria-expanded") != "true":
             await elem.press("ArrowDown")
         try:
@@ -140,6 +168,12 @@ async def blocked(page):
     )
 
 
+async def employer_blocked(page):
+    return bool(
+        EMPLOYER_BLOCKED.search(await page.locator("body").inner_text(timeout=4000))
+    )
+
+
 def submit_buttons(page):
     return page.get_by_role(
         "button",
@@ -163,6 +197,10 @@ async def wait_for_form(page, timeout):
         raise Manual(
             "No supported application form appeared. Check the employer site."
         ) from None
+    try:
+        await page.wait_for_load_state("load", timeout=min(timeout, 8000))
+    except BrowserTimeout:
+        pass
 
 
 async def disclosure(form):
@@ -185,11 +223,15 @@ async def disclosure(form):
 async def inspect(page, job):
     if await email_prompt(page):
         raise Manual("Complete email verification directly on the employer site.")
+    if await employer_blocked(page):
+        raise Manual(
+            "Employer explicitly rejected automated access (access block). Complete via Browser-Assisted extension."
+        )
     if await blocked(page):
         if await page.locator("input[type=password]").count():
             raise Manual("Sign-in required. Continue on the employer site.")
         raise Manual(
-            "CAPTCHA or human verification required. Continue on the employer site."
+            "Interactive human verification required. Continue via Browser-Assisted extension or on the employer site."
         )
     buttons = submit_buttons(page)
     if await buttons.count() != 1:
@@ -208,7 +250,7 @@ async def inspect(page, job):
         const form = b.form;
         const action = new URL(b.hasAttribute('formaction') ? b.formAction : form.action);
         const method=(b.getAttribute('formmethod') || form.method).toLowerCase();
-        const base=location.href.replace(/[/]$/, "");
+        const base=(provider === "pinpoint" ? location.href.replace(/[/]applications[/]new[/]?$/, "") : location.href).replace(/[/]$/, "");
         const same = action.href === location.href;
         const ajax = provider === "greenhouse" && form.id === "application-form" && method === "get" && same;
         const allowed = same || [base+"/apply",base+"/applications"].includes(action.href);
@@ -221,6 +263,7 @@ async def inspect(page, job):
     if not endpoint:
         raise Manual("This form needs a different submission method or destination.")
     inputs = "input:not([type=hidden]):not([type=submit]):not([type=button])"
+    selects = "select"
     if job["ats_provider"] == "greenhouse":
         # The phone menu has an unnamed search field. React Select renders
         # a separate unnamed validity sentinel beside the actual control.
@@ -228,11 +271,35 @@ async def inspect(page, job):
             ":not(.iti__search-input[type=search]:not([name]))"
             ':not(.select-shell > input[required][aria-hidden=true][tabindex="-1"]:not([name]):not([id]))'
         )
-    controls = form.locator(inputs + ",textarea,select")
-    if await form.locator(
+    elif job["ats_provider"] == "pinpoint":
+        # Pinpoint pairs React-Select inputs and responsive mirror <select>s with hidden inputs.
+        inputs += (
+            ':not([id^="application_form_equality_monitoring_"]:not([name]):not([required]))'
+            ':not(.react-select__input:not([name]):not([required]))'
+            ':not(.css-1hac4vs-dummyInput:not([name]):not([required]))'
+        )
+        selects += ':not(.hide-at-sm-block:not([name]):not([required]))'
+    controls = form.locator(f"{inputs},textarea,{selects}")
+    extra_hidden = await form.locator(
         "input[type=hidden][name]:not([name=csrf_token]):not([name=authenticity_token]):not([name=_token])"
-    ).count():
-        raise Manual("This form has unreviewed hidden fields.")
+    ).evaluate_all("els => els.map(e => [e.name, e.value])")
+    hidden_defaults = {}
+    if extra_hidden:
+        prov = job["ats_provider"]
+        allowed_hidden = False
+        if prov == "lever":
+            allowed_hidden = all(
+                name in LEVER_SAFE_HIDDEN and (name != "h-captcha-response" or val == "")
+                for name, val in extra_hidden
+            )
+        elif prov == "pinpoint":
+            allowed_hidden = all(
+                bool(PINPOINT_SAFE_HIDDEN.match(name)) for name, _val in extra_hidden
+            )
+        if not allowed_hidden:
+            raise Manual("This form has unreviewed hidden fields.")
+        for name, val in extra_hidden:
+            hidden_defaults.setdefault(name, []).append(val)
     if job["ats_provider"] != "greenhouse" and await controls.evaluate_all(
         "els=>els.some(e=>!e.name)"
     ):
@@ -403,6 +470,8 @@ async def inspect(page, job):
     ):
         raise Manual("Could not identify a complete application with email and resume.")
     fields[0]["endpoint"] = endpoint
+    if hidden_defaults:
+        fields[0]["hidden_defaults"] = hidden_defaults
     fields[0]["disclosure"], fields[0]["notice"] = await disclosure(form)
     if len(fields[0]["notice"]) > 4000:
         fields[0]["extended_notice"] = True
@@ -413,12 +482,22 @@ def _structural_fields(field_list):
     keys = (
         "label", "constraints", "autocompleteMode", "choice", "values",
         "name", "type", "required", "disabled", "group", "options",
-        "indices", "checkbox_group", "endpoint", "disclosure", "notice", "extended_notice",
+        "indices", "checkbox_group", "endpoint", "hidden_defaults",
+        "disclosure", "notice", "extended_notice",
     )
-    return [{k: f.get(k) for k in keys if k in f} for f in field_list]
+    out = []
+    for f in field_list:
+        item = {k: f.get(k) for k in keys if k in f}
+        c = item.get("constraints")
+        if isinstance(c, list) and len(c) >= 7 and c[6] in (None, "", "off", "on"):
+            c = list(c)
+            c[6] = None
+            item["constraints"] = c
+        out.append(item)
+    return out
 
 
-async def fill_and_check(page, job, task):
+async def fill_and_check(page, job, task, *, on_start_filling=None):
     fields, controls, button = await inspect(page, job)
     if _structural_fields(fields) != _structural_fields(json.loads(task["form"])["fields"]):
         raise Manual("Form changed since review.")
@@ -437,6 +516,8 @@ async def fill_and_check(page, job, task):
             contents = resume_file.read_bytes()
     except (FileNotFoundError, ValueError, OSError) as exc:
         raise Manual("Resume contents changed or missing.") from exc
+    if on_start_filling is not None:
+        on_start_filling()
     for field, value in zip(fields, answers, strict=True):
         elem = controls.nth(field["indices"][0])
         kind = field["type"]
@@ -601,6 +682,14 @@ async def fill_and_check(page, job, task):
             expected[name] = await elem.input_value()
         else:
             expected[name] = value.replace("\r\n", "\n")
+    hidden_defaults = fields[0].get("hidden_defaults") or {}
+    for h_name, h_vals in hidden_defaults.items():
+        norm_vals = [v.replace("\r\n", "\n") for v in h_vals]
+        if h_name in expected:
+            cur = expected[h_name]
+            expected[h_name] = [*norm_vals, *(cur if isinstance(cur, list) else [cur])]
+        else:
+            expected[h_name] = norm_vals[0] if len(norm_vals) == 1 else norm_vals
     try:
         ADAPTERS[job["ats_provider"]].validate({**job, "apply_url": page.url})
     except ValueError as exc:
@@ -994,6 +1083,7 @@ async def execute(context, task):
     refused = False
     filling = False
     blocked_writes = set()
+    security_scripts = set()
     responses = []
     asset_host = {
         "greenhouse": "job-boards.cdn.greenhouse.io",
@@ -1030,6 +1120,12 @@ async def execute(context, task):
             or u.netloc != origin
             or request.resource_type == "media"
         ):
+            if (
+                u.netloc.endswith(("recaptcha.net", "hcaptcha.com", "captcha-delivery.com", "arkoselabs.com"))
+                or (u.netloc == "challenges.cloudflare.com" and "/turnstile/" in u.path)
+                or (u.netloc in ("www.google.com", "www.gstatic.com") and "/recaptcha/" in u.path)
+            ):
+                security_scripts.add(u.netloc)
             if request.method == "POST":
                 # Distinguish the ATS from third parties without storing
                 # URLs, query strings, user-supplied hosts or form contents.
@@ -1144,6 +1240,10 @@ async def execute(context, task):
         raise Manual(
             "HTTP 429. Wait for the employer cooldown before inspecting again."
         )
+    if response and response.status in (401, 403):
+        raise Manual(
+            f"Employer explicitly rejected automated access (HTTP {response.status}). Complete via Browser-Assisted extension."
+        )
     if (
         not response
         or response.status >= 400
@@ -1244,8 +1344,12 @@ async def execute(context, task):
         )
         if approved["automatic"] != per_job_rev and not global_ok:
             raise Manual("Application details changed since authorization.")
+    def _start_filling():
+        nonlocal filling
+        filling = True
+
+    button, expected = await fill_and_check(page, job, task, on_start_filling=_start_filling)
     filling = True
-    button, expected = await fill_and_check(page, job, task)
     endpoint = approved["fields"][0]["endpoint"]
     before = await screenshot(page, uid)
     old_text = await page.locator("body").inner_text()
@@ -1276,12 +1380,45 @@ async def execute(context, task):
         return
     if not sent and not proof:
         refused = True  # Prevent a delayed POST during evidence capture.
-        reason = ", ".join(sorted(blocked_writes)) or "no outbound submission detected"
+        after_shot = await screenshot(page, uid)
+        if await employer_blocked(page):
+            change(
+                task,
+                "manual",
+                "Employer explicitly rejected automation. Complete via Browser-Assisted extension.",
+                after_png=after_shot,
+            )
+            return
+        if await blocked(page):
+            change(
+                task,
+                "manual",
+                "Interactive human verification required. Continue via Browser-Assisted extension or on the employer site.",
+                after_png=after_shot,
+            )
+            return
+        body_after = await page.locator("body").inner_text(timeout=4000)
+        if (
+            ERROR.search(body_after)
+            or await page.locator("[aria-invalid=true]:visible,.error:visible").count()
+        ):
+            change(
+                task,
+                "manual",
+                "Employer form validation failed. Review required fields and formats.",
+                after_png=after_shot,
+            )
+            return
+        reason = ", ".join(sorted(blocked_writes)) or (
+            "security script prevented headless submit"
+            if security_scripts
+            else "no outbound submission detected"
+        )
         change(
             task,
             "manual",
-            f"No application POST released ({reason}). Continue on the employer site.",
-            after_png=await screenshot(page, uid),
+            f"Unsupported headless submission workflow ({reason}). Complete via Browser-Assisted extension.",
+            after_png=after_shot,
         )
         return
     if task["state"] in ("waiting_email", "waiting_email_code") and not proof:

@@ -35,6 +35,10 @@ ROUTES = {
     "bamboohr": (r"[a-z0-9-]+\.bamboohr\.com", r"/careers/\d+"),
     "jazzhr": (r"[a-z0-9-]+\.applytojob\.com", r"/apply/[a-zA-Z0-9]+/[\w-]+"),
     "recruitee": (r"[a-z0-9-]+\.recruitee\.com", r"/o/[\w-]+/c/new"),
+    "pinpoint": (
+        r"[a-z0-9-]+\.pinpointhq\.com",
+        r"(?:/[a-z]{2})?/postings/[\da-fA-F-]{8,64}(?:/applications(?:/new)?)?",
+    ),
     "workday": (r"[a-z0-9-]+\.wd\d+\.myworkdayjobs\.com", r"/[\w/-]+"),
 }
 
@@ -646,6 +650,7 @@ def auto_enqueue_eligible(uid: int, max_batch: int = BATCH_SIZE) -> list[str]:
             LEFT JOIN job_preferences pref ON pref.user_id=m.user_id
             WHERE m.user_id=? AND m.job_key LIKE 'c:%'
               AND c.job_status='OPEN' AND c.application_status='FORM_VERIFIED'
+              AND c.ats_provider IN ('greenhouse','lever','ashby','smartrecruiters','personio','pinpoint')
               AND (coalesce(c.expires_at,'')='' OR julianday(c.expires_at)>julianday('now'))
               AND (coalesce(c.posted_at,'')='' OR julianday(c.posted_at)<=julianday('now'))
               AND m.eligibility='eligible'
@@ -666,10 +671,12 @@ def auto_enqueue_eligible(uid: int, max_batch: int = BATCH_SIZE) -> list[str]:
               m.score DESC, c.job_id ASC
             LIMIT ?
             """,
-            (uid, round(get_config().apply.min_match_score * 100, 6), headroom),
+            (uid, round(get_config().apply.min_match_score * 100, 6), headroom * 10),
         ).fetchall()
         queued_keys: list[str] = []
         for r in rows:
+            if len(queued_keys) >= headroom:
+                break
             key = r["job_key"]
             try:
                 job = target(conn, uid, key)

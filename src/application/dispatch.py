@@ -74,9 +74,20 @@ def scope_matches(conf: dict[str, Any], job: dict[str, Any]) -> tuple[bool, str]
                 return False, "Active resume version changed after authorization."
         except (ValueError, TypeError):
             pass
+    providers = [str(p).strip().casefold() for p in (raw_scope.get("providers") or []) if str(p).strip()]
+    if providers:
+        prov = str(job.get("ats_provider") or "").strip().casefold()
+        if prov not in providers:
+            return False, f"Provider '{prov}' is outside authorized Automatic scope."
+    title = str(job.get("title") or "").casefold()
+    if raw_scope.get("entry_only"):
+        if re.search(
+            r"\b(?:senior|sr\.?|staff|principal|princ|lead|manager|director|architect|vp|head of|founding|iii|iv|ii|l3|nurse|recruiter|counsel|physician|doctor|medicine|sales|accountant|designer|estimator|finance|regulatory|marketing|hr|people|legal|bioinformatics|aerospace|quantum|cad|mechanical|civil|electrical|sap|workday|edi|pharma|creative|social media|public relation|customer|growth|mba|evangelist)\b",
+            title,
+        ):
+            return False, "Senior/non-target role excluded by entry-level Automatic scope."
     roles = [str(r).strip().casefold() for r in (raw_scope.get("roles") or []) if str(r).strip()]
     if roles:
-        title = str(job.get("title") or "").casefold()
         if not any(r in title or title in r for r in roles):
             return False, "Job title outside authorized Automatic scope."
     min_score = raw_scope.get("min_score")
@@ -169,12 +180,21 @@ def reason(state, detail):
         return "email_verification"
     if state == "review":
         return "missing_answer"
+    low = (detail or "").lower()
     for needle, code in (
+        ("employer explicitly rejected", "employer_blocked"),
+        ("http 403", "employer_blocked"),
+        ("http 401", "employer_blocked"),
+        ("access denied", "employer_blocked"),
+        ("you have been blocked", "employer_blocked"),
+        ("bot protection", "employer_blocked"),
+        ("429", "rate_limited"),
+        ("rate limit", "rate_limited"),
         ("captcha", "captcha"),
+        ("interactive human verification", "captcha"),
         ("human verification", "login_or_challenge"),
         ("sign-in", "login"),
         ("email verification", "email_verification"),
-        ("429", "rate_limited"),
         ("expired", "closed"),
         ("closed", "closed"),
         ("duplicate", "duplicate"),
@@ -182,21 +202,32 @@ def reason(state, detail):
         ("redirect", "redirect_mismatch"),
         ("destination", "redirect_mismatch"),
         ("contents did not match", "payload_mismatch"),
-        ("no application post", "policy_restriction"),
-        ("changed", "dynamic_change"),
-        ("additional questions", "dynamic_change"),
-        ("unlabeled", "ambiguous_label"),
-        ("hidden", "unsupported_widget"),
+        ("failed employer validation", "validation_error"),
+        ("validation did not pass", "validation_error"),
+        ("invalid field", "validation_error"),
+        ("please correct", "validation_error"),
+        ("requires an answer", "validation_error"),
+        ("no application post", "unsupported_form"),
+        ("unsupported headless", "unsupported_form"),
+        ("unsupported submission", "unsupported_form"),
+        ("different submission method", "unsupported_form"),
+        ("custom or multi-step", "unsupported_form"),
+        ("hidden fields", "unsupported_widget"),
         ("choices", "unsupported_widget"),
-        ("unsupported", "unsupported_widget"),
+        ("unsupported", "unsupported_form"),
         ("timeout", "timeout_before_send"),
-        ("no supported", "missing_control"),
+        ("no supported", "unsupported_form"),
+        ("ambiguous", "unsupported_widget"),
+        ("duplicate form field", "unsupported_widget"),
         ("consent", "consent_needed"),
         ("revoked", "revoked"),
         ("mismatch", "payload_mismatch"),
         ("unavailable", "unsupported_url"),
+        ("changed", "dynamic_change"),
+        ("additional questions", "dynamic_change"),
+        ("unlabeled", "ambiguous_label"),
     ):
-        if needle in detail.lower():
+        if needle in low:
             return code
     return "policy_restriction" if state == "manual" else state
 
@@ -343,6 +374,7 @@ def reserve(task):
             form=digest(row["form"]),
             answers=digest(row["answers"]),
             signature=row["signature"],
+            submission_mode="automatic" if "automatic" in form_meta else "reviewed",
             adapter=VERSION,
         )
         db.execute(
@@ -366,11 +398,14 @@ def confirm(db, task, proof):
     job = json.loads(row["snapshot"])
     if job["approval"] != task["approval"]:
         raise ValueError("Invalid receipt context.")
+    apply_type = job.get("submission_mode") or "reviewed"
+    if apply_type not in ("automatic", "assisted", "reviewed"):
+        apply_type = "reviewed"
     db.execute(
         """insert into applications(user_id,job_id,job_title,company,location,apply_type,
        match_score,status,url,applied_at,proof_screenshot,notes)
-       values(?,?,?,?,?,'reviewed',?,'submitted',?,datetime(?,'unixepoch'),'',?)
-       on conflict(user_id,job_id) do update set status='submitted',url=excluded.url,
+       values(?,?,?,?,?,?,?,'submitted',?,datetime(?,'unixepoch'),'',?)
+       on conflict(user_id,job_id) do update set apply_type=excluded.apply_type,status='submitted',url=excluded.url,
        applied_at=excluded.applied_at,proof_screenshot='',notes=excluded.notes""",
         (
             task["user_id"],
@@ -378,6 +413,7 @@ def confirm(db, task, proof):
             job["title"],
             job["company"],
             job["location"],
+            apply_type,
             job["score"] / 100,
             job["apply_url"],
             row["sent_at"],

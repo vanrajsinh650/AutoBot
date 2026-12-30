@@ -32,15 +32,22 @@ QUESTIONS = {
 }
 ALIASES = {
     "current salary": "current_salary",
+    "what is current salary": "current_salary",
+    "what is your current salary": "current_salary",
     "current annual salary": "current_salary",
     "current ctc": "current_salary",
+    "what is your current ctc": "current_salary",
+    "what is you current ctc": "current_salary",
     "expected salary": "expected_salary",
     "expected annual salary": "expected_salary",
     "expected ctc": "expected_salary",
+    "what is your expected ctc": "expected_salary",
+    "whats your ctc expectation": "expected_salary",
     "please disclose your annual salary expectations": "expected_salary",
     "notice period": "notice_period",
     "what is your notice period": "notice_period",
     "what is your official notice period": "notice_period",
+    "if selected for the role by when can you start": "notice_period",
     "this role requires you to have high agency ownership are you someone who thrives under high agency ownership": "high_ownership",
     "are you comfortable with high ownership": "high_ownership",
     "do you thrive in a high ownership environment": "high_ownership",
@@ -123,8 +130,14 @@ def screening_key(label, location=""):
                 == f"would you be comfortable working from our {office} office on a hybrid basis"
             ):
                 return f"{city}_hybrid"
+            if re.search(rf"\b(?:hybrid|2 days|two days|3 days|three days)\b", question) and office in question:
+                return f"{city}_hybrid"
+            if re.search(rf"\bworking (?:from (?:our|the) |on ?site in ){office}\b", question) and re.search(
+                r"\b(?:comfortable|willing|fine|okay|ok)\b", question
+            ):
+                return f"{city}_hybrid" if "hybrid" in question else f"{city}_onsite"
             if re.fullmatch(
-                r"are you (?:comfortable|okay|ok) (?:with )?working (?:from (?:the )?office|on ?site)"
+                r"are you (?:comfortable|okay|ok|willing) (?:with |to )?working? (?:from (?:the )?office|on ?site)"
                 rf"(?: in {office})? (?:5|five) days (?:a|per) week(?: in {office})?",
                 question,
             ):

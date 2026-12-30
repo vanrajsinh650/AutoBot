@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AutoBot Browser-Assisted</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>AutoBot Assist</h1>
+      <p id="auth-line" class="muted">Checking account…</p>
+    </div>
+    <button id="btn-logout" class="btn-ghost" hidden>Sign out</button>
+  </header>
+
+  <section id="auth-panel" class="card" hidden>
+    <label>AutoBot Server</label>
+    <input id="api-base" value="http://127.0.0.1:8002" placeholder="http://127.0.0.1:8002">
+    <button id="btn-connect-local" class="btn-primary">Connect Local AutoBot Session</button>
+    <div class="divider">or sign in with account</div>
+    <input id="login-email" type="email" placeholder="Email">
+    <input id="login-pass" type="password" placeholder="Password">
+    <button id="btn-login" class="btn-secondary">Sign in</button>
+    <p id="auth-error" class="err"></p>
+  </section>
+
+  <main id="main-panel" hidden>
+    <section class="card">
+      <div class="row">
+        <strong>Current Employer Form</strong>
+        <span id="passb-pill" class="pill pill-idle">Ready</span>
+      </div>
+      <p id="tab-status" class="muted">Open an employer ATS application tab or pick one below.</p>
+      <div class="actions">
+        <button id="btn-fill" class="btn-primary">Inspect &amp; Populate Verified Fields</button>
+        <button id="btn-sync" class="btn-secondary" hidden>Check &amp; Sync Confirmation</button>
+      </div>
+    </section>
+
+    <section id="missing-panel" class="card" hidden>
+      <strong>Needs your input</strong>
+      <p class="muted">No facts are guessed. Answer genuinely and choose reuse preference:</p>
+      <div id="missing-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <strong>Verified Eligible Openings</strong>
+        <button id="btn-refresh-jobs" class="btn-ghost">Refresh</button>
+      </div>
+      <div id="jobs-list" class="jobs-list"></div>
+    </section>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

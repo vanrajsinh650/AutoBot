@@ -18,6 +18,22 @@ AUTH_PATHS = {
     for action in ("login", "register")
 }
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+EXT_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}$")
+EXT_CORS_PREFIXES = (
+    "/api/v1/extension/",
+    "/api/v1/auth/login",
+    "/api/v1/auth/me",
+    "/api/v1/applications/attention",
+)
+
+
+def is_extension_cors_request(request) -> str | None:
+    origin = request.headers.get("Origin") or ""
+    if EXT_ORIGIN_RE.fullmatch(origin) and any(
+        request.path.startswith(prefix) for prefix in EXT_CORS_PREFIXES
+    ):
+        return origin
+    return None
 
 
 class Budgets:
@@ -77,8 +93,20 @@ async def guard(request, handler):
     if not path.startswith("/api/"):
         return await handler(request)
     origin = request.headers.get("Origin")
-    if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"} or (
-        origin and origin != f"{request.scheme}://{request.host}"
+    ext_origin = is_extension_cors_request(request)
+    if ext_origin and request.method == "OPTIONS":
+        return web.Response(
+            status=204,
+            headers={
+                "Access-Control-Allow-Origin": ext_origin,
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                "Vary": "Origin",
+            },
+        )
+    if not ext_origin and (
+        request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}
+        or (origin and origin != f"{request.scheme}://{request.host}")
     ):
         return web.json_response({"error": "Cross-origin request refused."}, status=403)
     if "token" in request.query:
@@ -177,6 +205,12 @@ async def secure_headers(request, response):
     headers["Cross-Origin-Resource-Policy"] = "same-origin"
     headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    ext_origin = is_extension_cors_request(request)
+    if ext_origin:
+        headers["Access-Control-Allow-Origin"] = ext_origin
+        headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+        headers["Cross-Origin-Resource-Policy"] = "cross-origin"
+        headers["Vary"] = "Origin"
     if request.secure:
         headers["Strict-Transport-Security"] = "max-age=31536000"
     if (

@@ -32,6 +32,16 @@ class Adapter:
             posting = parts[2] if self.name in ("greenhouse", "workable") else parts[1]
             if self.name == "smartrecruiters":
                 posting = posting.split("-")[0]
+        elif self.name == "pinpoint":
+            tenant = (u.hostname or "").split(".")[0]
+            posting = parts[2] if len(parts) >= 3 and parts[1] == "postings" else (parts[-1] if parts else "")
+            if not (u.hostname or "").lower().endswith(".pinpointhq.com") or "postings" not in parts:
+                return False
+            job_id = str(job.get("ats_job_id") or "")
+            tenant_ok = not job.get("ats_tenant") or tenant.casefold() == job["ats_tenant"].casefold()
+            # Canonical Pinpoint discovery stores numeric posting id while URL uses UUID slug.
+            posting_ok = not job_id or job_id == posting or (job_id.isdigit() and len(posting) >= 8)
+            return tenant_ok and posting_ok
         elif self.name == "workday":
             tenant = (u.hostname or "").split(".")[0]
             posting = parts[-1] if parts else ""
@@ -140,6 +150,15 @@ ADAPTERS = {
             submission_supported=True,
             employer_receipt_verified=True,
         ),
+        Adapter(
+            "pinpoint",
+            r"thank you for applying!?|your application (?:has been )?(?:received|submitted)[.!]?|application (?:successfully )?submitted[.!]?",
+            "/applications/new",
+            exact_form_verified=True,
+            form_filling_supported=True,
+            submission_supported=True,
+            employer_receipt_verified=True,
+        ),
         *(
             Adapter(n)
             for n in (
@@ -150,7 +169,6 @@ ADAPTERS = {
                 "jazzhr",
                 "recruitee",
                 "workday",
-                "pinpoint",
                 "rippling",
                 "custom_site",
                 "generic",

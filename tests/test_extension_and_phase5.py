@@ -1,0 +1,155 @@
+"""Regression tests for Phase 1-5: extension auth/prepare/resume/sync, CORS, and breakdown."""
+
+import hashlib
+import json
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from src.storage.db import get_db_connection
+from src.web.server import create_app
+from tests.test_reviewed_pipeline import seed
+
+
+@pytest.mark.asyncio
+async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "0")
+    monkeypatch.setenv("AUTOBOT_LOCAL_REVIEWED", "1")
+    monkeypatch.setenv("AUTOBOT_LOCAL_USER_ID", "1")
+    monkeypatch.setenv("AUTOBOT_REVIEWED_APPLY", "1")
+    await seed(tmp_path, monkeypatch)
+
+    app = create_app()
+    ext_origin = "chrome-extension://" + "a" * 32
+    bad_origin = "https://evil.example"
+
+    async with TestClient(TestServer(app)) as client:
+        # Preflight CORS from verified Chrome extension origin allowed on extension routes; arbitrary web origin rejected.
+        opt_ok = await client.options(
+            "/api/v1/extension/prepare",
+            headers={"Origin": ext_origin},
+        )
+        assert opt_ok.status == 204
+        assert opt_ok.headers["Access-Control-Allow-Origin"] == ext_origin
+
+        opt_bad = await client.options(
+            "/api/v1/extension/prepare",
+            headers={"Origin": bad_origin},
+        )
+        assert opt_bad.status == 403
+
+        # Local session token issuance for Chrome extension.
+        sess = await client.post("/api/v1/extension/session", headers={"Origin": ext_origin})
+        assert sess.status == 200
+        tok = (await sess.json())["token"]
+        auth_hdr = {"Authorization": f"Bearer {tok}", "Origin": ext_origin}
+
+        # Resume download returns verified bytes + sha256 header.
+        res_resp = await client.get("/api/v1/extension/resume", headers=auth_hdr)
+        assert res_resp.status == 200
+        raw_cv = await res_resp.read()
+        assert res_resp.headers["X-Resume-Filename"] == "cv.txt"
+        assert res_resp.headers["X-Resume-Sha256"] == hashlib.sha256(raw_cv).hexdigest()
+
+        # Prepare populates email & resume from verified facts, leaves missing radio in missing_fields.
+        prep_resp = await client.post(
+            "/api/v1/extension/prepare",
+            headers=auth_hdr,
+            json={
+                "url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/apply",
+                "fields": [
+                    {"index": 0, "name": "contact", "label": "Email", "type": "email", "required": True, "options": []},
+                    {"index": 1, "name": "cv", "label": "Resume", "type": "file", "required": True, "options": []},
+                    {"index": 2, "name": "now", "label": "Available immediately?", "type": "radio", "required": True, "options": ["Yes", "No"]},
+                ],
+            },
+        )
+        assert prep_resp.status == 200
+        prep = await prep_resp.json()
+        assert prep["fields"][0]["value"] == "ada@example.org"
+        assert prep["fields"][1]["value"] == "cv.txt"
+        assert [m["name"] for m in prep["missing_fields"]] == ["now"]
+
+        # Save missing answer cleanly and verify re-prepare picks it up.
+        ans_resp = await client.post(
+            "/api/v1/extension/answer",
+            headers=auth_hdr,
+            json={
+                "label": "Available immediately?",
+                "type": "radio",
+                "options": ["Yes", "No"],
+                "scope": prep["missing_fields"][0]["scope"],
+                "value": "Yes",
+                "choice": "remember_auto",
+            },
+        )
+        assert ans_resp.status == 200
+
+        # Non-confirmed attempt (uncertain) must NOT count as submitted.
+        uncertain_sync = await client.post(
+            "/api/v1/extension/sync",
+            headers=auth_hdr,
+            json={
+                "attempt_token": prep["attempt_token"],
+                "outcome": "uncertain",
+                "detail": "Clicked submit without confirmation",
+                "destination_verified": True,
+                "validation_passed": True,
+            },
+        )
+        assert uncertain_sync.status == 200
+        assert (await uncertain_sync.json())["state"] == "uncertain"
+
+        # Confirmed without real employer receipt is rejected (400).
+        bad_conf = await client.post(
+            "/api/v1/extension/sync",
+            headers=auth_hdr,
+            json={
+                "attempt_token": prep["attempt_token"],
+                "outcome": "confirmed",
+                "receipt": "Button clicked",
+                "destination_verified": True,
+                "validation_passed": True,
+            },
+        )
+        assert bad_conf.status == 400
+
+        # Valid employer confirmation receipt syncs assisted submission & increments breakdown.
+        good_conf = await client.post(
+            "/api/v1/extension/sync",
+            headers=auth_hdr,
+            json={
+                "attempt_token": prep["attempt_token"],
+                "outcome": "confirmed",
+                "receipt": "Application submitted! · EXT99887",
+                "current_url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/thanks",
+                "destination_verified": True,
+                "validation_passed": True,
+            },
+        )
+        assert good_conf.status == 200
+        assert (await good_conf.json()) == {"synced": True, "state": "confirmed", "apply_type": "assisted"}
+
+        # Duplicate prepare for same job refuses with 409.
+        dup_prep = await client.post(
+            "/api/v1/extension/prepare",
+            headers=auth_hdr,
+            json={
+                "url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/apply",
+                "fields": [{"index": 0, "name": "contact", "label": "Email", "type": "email", "required": True, "options": []}],
+            },
+        )
+        assert dup_prep.status == 409
+
+        # Queue snapshot reflects assisted_submitted == 1 cleanly.
+        snap = await (await client.get("/api/v1/applications/reviewed", headers={"Authorization": f"Bearer {tok}"})).json()
+        assert snap["report"]["breakdown"]["assisted_submitted"] == 1
+        assert snap["report"]["breakdown"]["confirmed"] == 1
+
+    with get_db_connection() as db:
+        row = db.execute("SELECT apply_type, status, notes FROM applications WHERE user_id=1").fetchone()
+        assert dict(row) == {
+            "apply_type": "assisted",
+            "status": "submitted",
+            "notes": "Application submitted! · EXT99887",
+        }

@@ -119,6 +119,9 @@ def _layer1_profile_match(
         return direct, "Verified candidate profile"
 
     extra_map = {
+        "preferred first name": profile.get("first_name", ""),
+        "what's your preferred first name": profile.get("first_name", ""),
+        "what is your preferred first name": profile.get("first_name", ""),
         "middle name": profile.get("middle_name", ""),
         "personal website": profile.get("personal_website") or profile.get("portfolio_url", ""),
         "website": profile.get("personal_website") or profile.get("portfolio_url", ""),
@@ -130,6 +133,30 @@ def _layer1_profile_match(
     val = str(extra_map.get(clean) or "").strip()
     if val and ftype in ("text", "url", "number") and (not options or val in options):
         return val, "Verified candidate profile"
+
+    loc = str(profile.get("location") or "").strip()
+    if valid_city(loc) and loc.count(",") == 2 and ftype == "text" and not options:
+        city_part, state_part, _ = [x.strip() for x in loc.split(",")]
+        if clean == "city":
+            return city_part, "Verified location from profile"
+        if clean in ("state", "state province"):
+            return state_part, "Verified location from profile"
+
+    if clean in ("country", "country code", "phone country", "country calling code") and options:
+        code = str(profile.get("country_calling_code") or "").strip()
+        if not code and str(profile.get("phone") or "").startswith("+"):
+            m_code = re.match(r"(\+\d{1,4})", str(profile["phone"]).strip())
+            if m_code:
+                code = m_code.group(1)
+        if code:
+            dial_matches = [o for o in options if re.search(rf"\s{re.escape(code)}$", o.strip())]
+            if len(dial_matches) == 1:
+                return dial_matches[0], "Verified phone country code"
+        country_name = str(profile.get("country") or "").strip()
+        if country_name:
+            exact_country = [o for o in options if o.strip().casefold() == country_name.casefold()]
+            if len(exact_country) == 1:
+                return exact_country[0], "Verified candidate country"
 
     # Education exact fields
     edus = profile.get("education") or []

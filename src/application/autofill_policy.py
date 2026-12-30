@@ -9,6 +9,7 @@ _CONTACT_FIELDS = {
     "email": "email", "email address": "email", "e-mail address": "email",
     "phone": "phone", "phone number": "phone", "mobile number": "phone",
     "linkedin": "linkedin", "linkedin profile": "linkedin", "linkedin url": "linkedin",
+    "linkedln": "linkedin", "linkedln profile": "linkedin",
     "github": "github", "github url": "github", "github profile": "github",
     "portfolio": "portfolio", "portfolio url": "portfolio",
 }

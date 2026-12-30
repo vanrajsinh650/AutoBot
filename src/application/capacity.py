@@ -120,9 +120,56 @@ def report(db, uid, conf, used, verified, groups, forms=None):
         k: distribution(r[k] for r in rows)
         for k in ("inspection_ms", "attempt_ms", "review_ms")
     }
+    app_modes = Counter()
+    for r_app in db.execute(
+        """SELECT coalesce(apply_type,'reviewed') AS mode, count(*) AS cnt
+           FROM applications
+           WHERE user_id=? AND status IN ('submitted','interview','offer','rejected')
+             AND coalesce(notes,'') != ''
+           GROUP BY mode""",
+        (uid,),
+    ).fetchall():
+        app_modes[r_app["mode"]] = int(r_app["cnt"])
+    auto_confirmed = db.execute(
+        """SELECT count(*) FROM application_queue
+           WHERE user_id=? AND state='submitted' AND coalesce(receipt,'')!=''
+             AND json_valid(form) AND json_extract(form,'$.automatic') IS NOT NULL""",
+        (uid,),
+    ).fetchone()[0]
+    auto_submitted = max(app_modes.get("automatic", 0), int(auto_confirmed or 0))
+    assisted_submitted = app_modes.get("assisted", 0)
+    verification_required = (
+        states.get("waiting_email", 0)
+        + states.get("waiting_email_code", 0)
+        + sum(
+            cnt
+            for rsn, cnt in blockers.items()
+            if rsn in ("captcha", "email_verification", "login", "login_or_challenge")
+        )
+    )
+    employer_blocked_cnt = sum(
+        cnt for rsn, cnt in blockers.items() if rsn in ("employer_blocked", "rate_limited")
+    )
+    unsupported_cnt = sum(
+        cnt
+        for rsn, cnt in blockers.items()
+        if rsn in ("unsupported_form", "unsupported_widget", "missing_control", "policy_restriction", "unsupported_url")
+    )
+    validation_cnt = blockers.get("validation_error", 0)
     return {
         "cooldown_s": cooldown,
         "states": dict(states),
+        "breakdown": {
+            "automatically_submitted": auto_submitted,
+            "assisted_submitted": assisted_submitted,
+            "confirmed": int(verified),
+            "verification_required": int(verification_required),
+            "missing_candidate_info": len(waiting),
+            "employer_blocked": int(employer_blocked_cnt),
+            "unsupported_form": int(unsupported_cnt),
+            "validation_error": int(validation_cnt),
+            "uncertain": int(states.get("uncertain", 0)),
+        },
         "inspected": sum(bool(r["inspected"] or r["inspection_ms"]) for r in rows),
         "waiting": len(waiting),
         "awaiting_approval": max(0, states["review"] - len(waiting)),
