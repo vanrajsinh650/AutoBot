@@ -123,8 +123,8 @@ def _resolve_job_for_url(db, uid: int, clean_url: str, provider: str, requested_
                LEFT JOIN companies co ON co.id=c.company_id
                LEFT JOIN job_matches m ON m.job_key='c:'||c.job_id AND m.user_id=?
                WHERE c.ats_provider=? AND (lower(c.ats_tenant)=lower(?) OR c.ats_job_id=?)
-               ORDER BY c.updated_at DESC LIMIT 25""",
-            (uid, provider, tenant, posting),
+               ORDER BY CASE WHEN c.ats_job_id=? THEN 0 ELSE 1 END, c.updated_at DESC LIMIT 25""",
+            (uid, provider, tenant, posting, posting),
         ).fetchall()
         for cand in rows:
             if dispatch.identity(ADAPTERS[provider].inspect_url(cand["apply_url"])) == ident:
@@ -290,25 +290,30 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
         kind = str(rf.get("type") or "text")
         label = ADAPTERS[provider].normalize(str(rf.get("label") or ""))
         name = str(rf.get("name") or "")
+        rf_id = str(rf.get("id") or "")
         options = [str(o) for o in (rf.get("options") or [])]
         val = ""
+        if kind == "combobox" and (rf_id == "candidate-location" or re.fullmatch(r"Location \(City\)\s*\*?", label, re.IGNORECASE)):
+            kind = "city"
         if kind == "omit-file" or (
             kind == "file"
             and not rf.get("required")
             and (
                 re.fullmatch(r"cover letter[ :]*", label, re.IGNORECASE)
                 or "cover_letter" in name.lower()
-                or "cover_letter" in str(rf.get("id") or "").lower()
+                or "cover_letter" in rf_id.lower()
             )
         ):
             kind = "omit-file"
         elif kind == "file" and (
             re.fullmatch(r"(?:upload (?:your )?)?(?:resume|résumé|cv|resume/cv)[ *:]*", label, re.IGNORECASE)
             or "resume" in name.lower()
-            or "resume" in str(rf.get("id") or "").lower()
+            or "resume" in rf_id.lower()
             or name.lower() == "application_form[application][cv]"
         ):
             val = resume["file_name"]
+        elif kind == "city":
+            val = str(pref_answers.get("current_city") or profile.get("location") or "")
         elif kind in ("text", "tel", "email", "url", "textarea", "number", "date", "select-one"):
             val = verified_contact_answer(label, candidate, field_type=kind)
         fields.append(

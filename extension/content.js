@@ -49,8 +49,9 @@
   }
 
   function isIgnoredControl(el) {
-    if (el.matches(".iti__search-input[type=search]:not([name])")) return true;
+    if (el.matches(".iti__search-input[type=search]:not([name])") || (el.id?.startsWith("iti-") && el.type === "search")) return true;
     if (el.matches(".select-shell > input[required][aria-hidden=true]:not([name]):not([id])")) return true;
+    if (!el.name && !el.id && (el.getAttribute("aria-hidden") === "true" || el.tabIndex === -1)) return true;
     if (el.id?.startsWith("application_form_equality_monitoring_") && !el.name && !el.required) return true;
     return false;
   }
@@ -64,42 +65,45 @@
     return { form, raw };
   }
 
-  async function readComboOptions(el) {
-    const ctrl = el.closest(".select__control") || el;
+  async function openComboMenu(el, queryText = "") {
+    const ctrl = el.closest(".select__control");
+    const btn = ctrl?.querySelector(".select__dropdown-indicator, button") || ctrl || el;
     if (el.getAttribute("aria-expanded") !== "true") {
       el.focus();
-      ctrl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      el.click();
+      for (const ev of ["pointerdown", "mousedown", "mouseup", "click"]) {
+        btn.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, button: 0, view: window }));
+      }
       await new Promise((r) => setTimeout(r, 220));
     }
+    if (queryText) {
+      setNativeValue(el, queryText);
+      await new Promise((r) => setTimeout(r, 850));
+    }
     const listId = el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
-    if (!listId) return [];
-    const menu = document.getElementById(listId);
-    if (!menu) return [];
-    const opts = Array.from(menu.querySelectorAll("[role=option]:not([aria-disabled=true])"))
-      .map((o) => o.innerText.trim())
-      .filter(Boolean);
-    return opts;
+    return listId ? document.getElementById(listId) : null;
   }
 
-  async function selectComboValue(el, targetValue) {
+  async function readComboOptions(el) {
+    const menu = await openComboMenu(el);
+    if (!menu) return [];
+    return Array.from(menu.querySelectorAll("[role=option]:not([aria-disabled=true])"))
+      .map((o) => o.innerText.trim())
+      .filter(Boolean);
+  }
+
+  async function selectComboValue(el, targetValue, isAsyncSearch = false) {
     if (!targetValue) return true;
-    const ctrl = el.closest(".select__control") || el;
-    el.focus();
-    ctrl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    el.click();
-    await new Promise((r) => setTimeout(r, 220));
-    const listId = el.getAttribute("aria-controls") || el.getAttribute("aria-owns");
-    const menu = listId ? document.getElementById(listId) : null;
+    const menu = await openComboMenu(el, isAsyncSearch ? targetValue.split(",")[0].trim() : "");
     if (!menu) return false;
-    const opt = Array.from(menu.querySelectorAll("[role=option]:not([aria-disabled=true])"))
-      .find((o) => o.innerText.trim() === targetValue);
+    const opts = Array.from(menu.querySelectorAll("[role=option]:not([aria-disabled=true])"));
+    const opt = opts.find((o) => o.innerText.trim() === targetValue)
+      || (isAsyncSearch ? opts.find((o) => o.innerText.trim().toLowerCase().includes(targetValue.split(",")[0].trim().toLowerCase())) : null);
     if (!opt) {
       el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       return false;
     }
     opt.click();
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 150));
     return true;
   }
 
@@ -108,7 +112,8 @@
     const fields = [];
     for (let i = 0; i < raw.length; i++) {
       const el = raw[i];
-      const kind = el.matches("input[role=combobox]") ? "combobox" : (el.type || el.tagName.toLowerCase());
+      let kind = el.matches("input[role=combobox]") ? "combobox" : (el.type || el.tagName.toLowerCase());
+      if (el.id === "candidate-location" && kind === "combobox") kind = "city";
       let options = el.options
         ? Array.from(el.options).filter((o) => !o.disabled && o.value).map((o) => o.label.trim())
         : [];
@@ -176,8 +181,7 @@
         }
       } else if (f.type === "combobox" || f.type === "city" || f.type === "search_single") {
         if (val) {
-          if (f.type === "city" || f.type === "search_single") setNativeValue(el, val);
-          await selectComboValue(el, val);
+          await selectComboValue(el, val, f.type === "city" || f.type === "search_single");
         }
       } else if (f.type === "select-one") {
         if (val) {
@@ -196,9 +200,9 @@
       }
     }
 
-    // Poll up to 4s for async S3 resume upload / conditional DOM updates to settle
+    // Poll up to 7s for async S3 resume upload / conditional DOM updates to settle
     const fileExpected = (plan.fields.find((f) => f.type === "file") || {}).value || "";
-    const deadline = Date.now() + 4000;
+    const deadline = Date.now() + 7000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 300));
       if (!fileExpected || (form.innerText || "").includes(fileExpected)) break;
@@ -226,9 +230,11 @@
       }
       const el = findControlByMeta(afterForm, afterRaw, f);
       if (!el) continue;
-      if (f.type === "combobox") {
+      if (f.type === "combobox" || f.type === "city" || f.type === "search_single") {
         const single = el.closest(".select__control")?.querySelector(".select__single-value")?.innerText?.trim() || el.value;
-        if (single && !single.includes(expected.split(" ")[0])) {
+        const token = (f.type === "city" ? expected.split(",")[0] : expected.split(" ")[0]).trim().toLowerCase();
+        const dialMatch = /^\+\d{1,4}$/.test(single) && expected.endsWith(single);
+        if (!single || (!single.toLowerCase().includes(token) && !dialMatch)) {
           mismatches.push(`${f.label}: expected "${expected}", got "${single}"`);
         }
       } else if (f.type === "select-one") {

@@ -96,12 +96,32 @@ def screening_key(label, location=""):
     key = ALIASES.get(question)
     if key:
         return key
+    if not any(word in question for word in ("monthly", "month", "hourly", "hour", "per week", "expected")):
+        if re.fullmatch(
+            r"(?:could you (?:please )?share )?(?:what is )?(?:your )?current (?:fixed )?(?:salary|ctc|compensation)(?: fixed)?",
+            question,
+        ):
+            return "current_salary"
+    if not any(word in question for word in ("monthly", "month", "hourly", "hour", "per week", "current")):
+        if re.fullmatch(
+            r"(?:could you (?:please )?share |please share )?(?:what (?:is|are) )?(?:your )?(?:expected (?:salary|ctc|compensation)|compensation expectations?(?: for this position)?)",
+            question,
+        ):
+            return "expected_salary"
+    if re.match(
+        r"^are you (?:currently )?legally (?:authorized|permitted|entitled) to work in india\b",
+        question,
+    ) and "sponsor" not in question:
+        return "india_authorized"
     # Accept only a single, unambiguous Indian posting location.
     place = normalize(location or "")
     city = _CITY_LOOKUP.get(place)
     if city or place == "india":
         if question in {
             "are you legally permitted to work in the country where the job is located",
+            "are you legally authorized to work in the country where this position is located",
+            "are you legally authorized to work in the location of this job",
+            "are you legally authorized to work in the country you are applying to",
             "are you authorized to work in the country specified for this role",
         }:
             return "india_authorized"
@@ -132,8 +152,13 @@ def screening_key(label, location=""):
                 return f"{city}_hybrid"
             if re.search(rf"\b(?:hybrid|2 days|two days|3 days|three days)\b", question) and office in question:
                 return f"{city}_hybrid"
-            if re.search(rf"\bworking (?:from (?:our|the) |on ?site in ){office}\b", question) and re.search(
-                r"\b(?:comfortable|willing|fine|okay|ok)\b", question
+            if (
+                re.search(rf"\bwork(?:ing)? (?:from (?:our|the) |on ?site in ){office}\b", question)
+                or re.search(rf"\bwork(?:ing)? from (?:our|the) {office} office\b", question)
+                or re.search(rf"\bwork from office\b.*\b{office}\b", question)
+            ) and (
+                re.search(r"\b(?:comfortable|willing|fine|okay|ok|open)\b", question)
+                or question.startswith("work from office")
             ):
                 return f"{city}_hybrid" if "hybrid" in question else f"{city}_onsite"
             if re.fullmatch(

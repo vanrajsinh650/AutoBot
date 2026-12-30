@@ -153,3 +153,61 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
             "status": "submitted",
             "notes": "Application submitted! · EXT99887",
         }
+
+
+@pytest.mark.asyncio
+async def test_extension_resolve_job_prioritizes_exact_ats_job_id_beyond_limit_25(tmp_path, monkeypatch):
+    from src.api.platform.extension import _resolve_job_for_url
+
+    await seed(tmp_path, monkeypatch)
+    with get_db_connection() as db:
+        db.execute(
+            """INSERT INTO companies (id, canonical_name, normalized_name, created_at, updated_at)
+               VALUES ('comp-cw', 'ConnectWise', 'connectwise', '2026-01-01T00:00:00', '2026-01-01T00:00:00')"""
+        )
+        comp_id = "comp-cw"
+        db.execute(
+            """INSERT INTO canonical_jobs
+               (job_id, company_id, ats_provider, ats_tenant, ats_job_id, title, location, country, apply_url, job_status, discovered_at, verified_at, updated_at)
+               VALUES ('target-473', ?, 'greenhouse', 'connectwise', '4731656005', 'Software Test Engineer I', 'Mumbai', 'India',
+                       'https://job-boards.greenhouse.io/connectwise/jobs/4731656005', 'OPEN', '2026-01-01T00:00:00', '2026-01-01T00:00:00', '2026-01-01T00:00:00')""",
+            (comp_id,),
+        )
+        for idx in range(30):
+            db.execute(
+                """INSERT INTO canonical_jobs
+                   (job_id, company_id, ats_provider, ats_tenant, ats_job_id, title, location, country, apply_url, job_status, discovered_at, verified_at, updated_at)
+                   VALUES (?, ?, 'greenhouse', 'connectwise', ?, 'Other Role', 'Mumbai', 'India',
+                           ?, 'OPEN', ?, ?, ?)""",
+                (
+                    f"newer-{idx}",
+                    comp_id,
+                    f"9000{idx}",
+                    f"https://job-boards.greenhouse.io/connectwise/jobs/9000{idx}",
+                    f"2026-12-30T00:{idx:02d}:00",
+                    f"2026-12-30T00:{idx:02d}:00",
+                    f"2026-12-30T00:{idx:02d}:00",
+                ),
+            )
+        db.commit()
+        resolved = _resolve_job_for_url(
+            db,
+            1,
+            "https://job-boards.greenhouse.io/connectwise/jobs/4731656005",
+            "greenhouse",
+            None,
+        )
+        assert resolved["job_key"] == "c:target-473"
+
+
+def test_screening_key_real_world_india_variants():
+    from src.application.screening import screening_key
+
+    assert screening_key("Current CTC (Fixed )", "Bengaluru") == "current_salary"
+    assert screening_key("Could you please share your current compensation ?", "Bangalore, Karnataka India") == "current_salary"
+    assert screening_key("Could you please share your expected compensation ?", "Bangalore, Karnataka India") == "expected_salary"
+    assert screening_key("Work from office (Marathahalli, Bangalore )", "Bengaluru") == "bengaluru_onsite"
+    assert screening_key("Are you willing to work onsite in Bangalore?*", "Bengaluru") == "bengaluru_onsite"
+    assert screening_key("Are you legally authorized to work in India, the country in which this job is based?*", "Pune") == "india_authorized"
+    assert screening_key("Are you legally authorized to work in the country where this position is located?*", "Pune, Maharashtra, India") == "india_authorized"
+    assert screening_key("What is your expected monthly salary?", "Bengaluru") is None
