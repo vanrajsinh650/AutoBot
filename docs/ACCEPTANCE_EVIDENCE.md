@@ -1,8 +1,20 @@
 # AutoBot Acceptance Evidence
 
-**Verified Code & CI Commit SHA:** `8feb8342e8b57c677a2eed451e77fcdde3d29142`
+**Historical baseline SHA:** `8feb8342e8b57c677a2eed451e77fcdde3d29142`
 
 ---
+
+## Independent release audit of `9ce1603`
+
+- The remote CI job exited 127 before collecting tests. [Original GitHub Actions run](https://github.com/vanrajsinh650/AutoBot/actions/runs/52801414993)
+- A disposable PostgreSQL 16 cluster reproduced concurrent active claims on a shared origin. Regression coverage holds the first transaction open while attempting the second claim. Separate PostgreSQL reservation races exercise the first slot and the last slot of a 150-attempt day.
+- A consistent SQLite backup migrated into a separate PostgreSQL database. All 54 checked tables had equal counts, including 353,749 canonical jobs. All five submitted application identities and the single uncertain job lock matched.
+- Chromium registration, profile navigation and tracker navigation ran against the PostgreSQL-backed API with strict authentication and live sending disabled. Desktop and mobile layout widths were 1280/1280 and 390/390, with zero page errors or HTTP 5xx responses during those interactions.
+- The candidate tracker contains five distinct assisted Greenhouse posting URLs. All five receipt texts match their stored digests and job-specific confirmation paths. Records 4113, 4114 and 4117 have queue attempt IDs different from their dispatch journal IDs. All five have a submitted journal event. None has a saved proof screenshot, and the historical snapshots omit the newer confirmation URL and evidence-level fields. Preserve the originals and reconcile the three discrepancies against candidate-held employer acknowledgements. No employer inbox or ATS-side record was available for independent comparison.
+- The release candidate passed 22 targeted PostgreSQL, concurrency, receipt and architecture tests in 19.20 seconds. The complete local suite passed 580 tests in 301.61 seconds, with 8 warnings and one skip for a dashboard not listening on the default port. That skipped eight-view Chromium dashboard test passed separately against a disposable running instance in 3.72 seconds.
+- No new applications were sent. Browser fixtures, reservation races and the 150-item benchmark contribute zero employer submissions. The earlier operator's records do not establish an unattended daily throughput rate.
+
+## Historical results reported by the original operator
 
 ## 1. Automated Regression Suite Results (Executed with Live PostgreSQL 16.16)
 Executed immediately after the final code & test edits against a freshly initialized disposable PostgreSQL 16.16 server (`DATABASE_URL=postgresql://autobot_staging@127.0.0.1:55432/autobot_staging`):

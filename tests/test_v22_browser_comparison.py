@@ -14,6 +14,12 @@ from src.browser.backends.chromium_backend import ChromiumBackend
 from src.browser.backends.obscura_backend import ObscuraBackend
 from src.utils.config import AppConfig, EnvSettings, PROJECT_ROOT
 
+pytestmark = pytest.mark.skipif(
+    not (PROJECT_ROOT / "bin" / "obscura").is_file(),
+    reason="Optional Obscura comparison requires the local browser binary.",
+)
+
+
 def _get_process_rss_mb(pid: int) -> float:
     """Calculate resident set size (RSS) in MB for a process from /proc/<pid>/status."""
     try:

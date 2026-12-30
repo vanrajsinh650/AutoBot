@@ -112,6 +112,18 @@ def totals(db, uid, conf):
     return used, confirmed
 
 
+def pending_assisted(db, uid, excluding=""):
+    """Unexpired assisted plans occupy capacity until confirmed or marked uncertain."""
+    return db.execute(
+        """SELECT COUNT(*) FROM dispatch_attempts d
+           WHERE d.user_id=? AND d.job_key!=? AND d.sent_at=0 AND d.confirmed_at IS NULL
+             AND CAST(json_extract(d.snapshot,'$.expires') AS BIGINT)>?
+             AND NOT EXISTS (SELECT 1 FROM application_queue q WHERE q.user_id=d.user_id
+                             AND q.job_key=d.job_key AND q.state='uncertain')""",
+        (uid, excluding, int(time.time())),
+    ).fetchone()[0]
+
+
 def identity(url):
     u = urlsplit(url or "")
     host = u.netloc.lower()
@@ -336,7 +348,8 @@ def reserve(task):
             (urlsplit(job["apply_url"]).netloc.lower(),),
         ).fetchone():
             raise ValueError("HTTP 429 cooldown.")
-        if conf["paused"] or used >= conf["cap"] or verified >= conf["goal"]:
+        pending = pending_assisted(db, uid)
+        if conf["paused"] or used + pending >= conf["cap"] or verified + pending >= conf["goal"]:
             raise ValueError("Paused or daily limit reached.")
         try:
             form_meta = json.loads(row["form"] or "{}")

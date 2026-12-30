@@ -1,0 +1,15 @@
+**
+!requirements.txt
+!src/
+!src/**
+!config/
+!config/**
+!config.yaml
+!main.py
+!data/
+!data/benchmarks/
+!data/benchmarks/**
+!data/releases/
+!data/releases/**
+**/__pycache__/
+**/*.pyc

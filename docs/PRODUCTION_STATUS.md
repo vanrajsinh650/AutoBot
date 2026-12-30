@@ -1,13 +1,19 @@
 # AutoBot Production Status
 
-**Verified Code & CI Commit SHA:** `8feb8342e8b57c677a2eed451e77fcdde3d29142` (`main`)
+**Historical baseline SHA:** `8feb8342e8b57c677a2eed451e77fcdde3d29142` (`main`)
 
 ---
+
+## Release decision from the independent audit
+
+**NO-GO for public production or an unattended 150/day claim.** GitHub Actions failed on both the historical baseline and the documentation commit `9ce1603`. The latter stopped before pytest ran. The five assisted entries below are candidate-side records. Three have a historical queue/journal attempt-ID discrepancy. The audit observed zero new employer submissions. Keep live sending disabled through the deployment smoke test and preserve the uncertain lock. See [acceptance evidence](ACCEPTANCE_EVIDENCE.md) for the independent checks and their limits.
+
+## Historical handoff
 
 ## 1. Executive Summary
 AutoBot's application engine, PostgreSQL 16 schema & dialect layer, SQLite-to-PostgreSQL migration pipeline, fail-closed security controls, Chrome MV3 assisted-apply client, and automated CI suite are implemented, regression-tested against both live PostgreSQL 16.16 and Chromium, and pushed to `origin/main`.
 
-On live employer verification, **5 genuine, relevant, employer-confirmed applications** have been executed and recorded via AutoBot's Chrome extension (`apply_type='assisted'`) against real `job-boards.greenhouse.io` `/confirmation` receipts (`0` duplicates, `0` fabricated values). Headless end-to-end auto-submission cannot hit 150/day unsupervised across current public India/Remote ATS boards solely because tested `Greenhouse` (`5,224` jobs), `Lever` (`150/150` `/apply` pages), `Ashby` (`1,116`), `Workable` (`331`), and `SmartRecruiters` (`607`) listings enforce interactive or invisible anti-bot verification (`reCAPTCHA Enterprise`, `hCaptcha`, `Turnstile`, `DataDome`).
+The earlier operator reported **5 assisted applications with employer confirmation pages** recorded via AutoBot's Chrome extension (`apply_type='assisted'`) against real `job-boards.greenhouse.io` `/confirmation` receipts (`0` duplicates, `0` fabricated values). Headless end-to-end auto-submission cannot hit 150/day unsupervised across current public India/Remote ATS boards solely because tested `Greenhouse` (`5,224` jobs), `Lever` (`150/150` `/apply` pages), `Ashby` (`1,116`), `Workable` (`331`), and `SmartRecruiters` (`607`) listings enforce interactive or invisible anti-bot verification (`reCAPTCHA Enterprise`, `hCaptcha`, `Turnstile`, `DataDome`).
 
 ---
 
@@ -38,7 +44,7 @@ See [cost-and-scalability.md](cost-and-scalability.md) and [PRODUCTION_RUNBOOK.m
 
 ---
 
-## 4. Exact Remaining Blockers
+## 4. Blockers recorded at handoff
 1. **Employer anti-bot gates (`reCAPTCHA Enterprise` / `hCaptcha` / `Turnstile` / `DataDome`)**: Live ATS portals in the current catalog embed verification gates that cannot be bypassed automatically. Headless `worker.py` holds them safely (`policy_restriction` / `captcha`); Chrome extension (`apply_type='assisted'`) handles autofill, upload, Pass B verification, and receipt capture cleanly while the user clicks Submit.
 2. **External cloud accounts not yet provisioned in this environment**: Live Render/OCI hosts, remote PostgreSQL, Cloudflare R2 credentials, and Cloudflare Browser Rendering tokens have not been connected to a public production host (no infrastructure purchases performed without product owner approval).
 3. **1 optional test skip**: Out of 579 tests collected across the full suite under live PostgreSQL, `1` optional non-Postgres dependency check skipped (`578 passed, 1 skipped`).

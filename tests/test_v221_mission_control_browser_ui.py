@@ -177,6 +177,10 @@ async def test_admin_can_configure_experimental_obscura_when_idle(client: TestCl
         headers=headers_admin,
         json={"engine": "obscura", "experimental_enabled": True},
     )
+    if not Path("bin/obscura").is_file():
+        assert ok_req.status == 400
+        assert "binary not found" in (await ok_req.json())["error"]
+        return
     assert ok_req.status == 200
     res_data = await ok_req.json()
     assert res_data["browser_health"]["active_engine"] == "obscura"

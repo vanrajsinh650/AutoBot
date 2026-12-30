@@ -44,22 +44,29 @@ Cloudflare Worker secrets (`wrangler secret put` in `cloudflare/`):
 
 ## 3. SQLite-to-PostgreSQL Migration & Rollback
 ### Initial / Reproducible Migration
+
+Stop all writers before the cutover and use an empty destination. Keep the original SQLite database and its WAL together. Make a consistent snapshot using the SQLite backup API and use that same file for migration and verification.
 ```bash
 # Back up local SQLite database first
-cp logs/autobot.db "logs/autobot.db.bak.$(date +%Y%m%d_%H%M%S)"
+umask 077
+mkdir -p "$HOME/.local/share/autobot/backups"
+snapshot_dir=$(mktemp -d "$HOME/.local/share/autobot/backups/cutover-XXXXXXXX")
+sqlite3 logs/autobot.db ".backup '$snapshot_dir/source.db'"
 
 # Migrate schema, catalog (~353k canonical jobs), users, resumes, queue & uncertain locks cleanly
 .venv/bin/python -m src.storage.sqlite_to_pg \
-  --sqlite logs/autobot.db \
+  --sqlite "$snapshot_dir/source.db" \
   --pg "$DATABASE_URL" \
   --batch-size 5000
 
 # Verify row counts, schema parity (55 tables), uncertain locks, and submitted applications
 .venv/bin/python -m src.storage.sqlite_to_pg \
-  --sqlite logs/autobot.db \
+  --sqlite "$snapshot_dir/source.db" \
   --pg "$DATABASE_URL" \
   --verify-only
 ```
+
+Check that verification reports equal table counts and identity parity for both submitted applications and uncertain locks. Supply the candidate files to the private object store and verify a resume download and proof retrieval through the authenticated API. A database copy transfers metadata only.
 
 ### Safe Rollback Procedure
 1. Pause live sending immediately (`AUTOBOT_LIVE_SEND=0` or per-user `paused = 1` via `/api/v1/applications/reviewed`).
@@ -69,11 +76,13 @@ cp logs/autobot.db "logs/autobot.db.bak.$(date +%Y%m%d_%H%M%S)"
 
 ## 4. Health & Readiness Verification
 - **Public probe (`GET /api/v1/system/ready`, `/readyz`, `/healthz`)**: Checks live PostgreSQL `SELECT 1`, private object store roundtrip (`health_check`), browser provider configuration, and worker heartbeat freshness (`90s` window). Returns `200` when ready or `503` when degraded. Does **not** expose internal worker host list or cross-tenant queue metrics to anonymous callers.
-- **Ops probe**: Send `X-AutoBot-Service-Token: $AUTOBOT_SERVICE_TOKEN` or admin session to receive `checks.worker.workers` and `checks.queue` (`queued`, `review`, `uncertain`, `stale_leases`).
+- **Ops probe**: Use an admin session or send a separate `X-AutoBot-Ops-Token: $AUTOBOT_OPS_TOKEN` directly to the backend to receive `checks.worker.workers` and `checks.queue` (`queued`, `review`, `uncertain`, `stale_leases`).
 - Set `AUTOBOT_REQUIRE_WORKER_HEARTBEAT=1` on orchestrators where API readiness must gate on an active background worker heartbeat.
 
+Before enabling live sending, deploy the same tested image to the API and worker. For OCI, replace the sample image URL and supply tenancy-specific placement, networking and secrets. Exercise registration, resume retrieval, queue access and the worker heartbeat on the deployed service. Record the deployed image digest and the smoke-test result.
+
 ## 5. Chrome Extension Operations
-1. Load `extension/` unpacked (or distributed CRX) in Chrome/Chromium.
+1. Configure the Worker variable `AUTOBOT_EXTENSION_ORIGIN` to the installed client’s exact `chrome-extension://<32-character-id>` origin. Load `extension/` unpacked (or distributed CRX) in Chrome/Chromium.
 2. In production, configure the API URL + sign in via AutoBot email/password (`POST /api/v1/auth/login`)—never enable `AUTOBOT_STRICT_AUTH=0` on public hosts.
 3. Open a verified employer ATS form -> click **Inspect & Fill** -> verify Pass B shows `0` mismatches -> complete any employer-required `reCAPTCHA` / verification check and click Submit -> confirmation receipt syncs once via central `dispatch_attempts` verification (`apply_type='assisted'`).
 

@@ -51,6 +51,14 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
         assert res_resp.headers["X-Resume-Filename"] == "cv.txt"
         assert res_resp.headers["X-Resume-Sha256"] == hashlib.sha256(raw_cv).hexdigest()
 
+        plan_request = {
+            "url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/apply",
+            "fields": [{"index": 0, "label": "Email", "name": "contact", "type": "email", "required": True}],
+        }
+        assert (await client.post("/api/v1/extension/prepare", headers=auth_hdr, json=plan_request)).status == 409
+        with get_db_connection() as db:
+            db.execute("INSERT INTO dispatch_policy(user_id,cap) VALUES(1,1)")
+
         # Prepare populates email & resume from verified facts, leaves missing radio in missing_fields.
         prep_resp = await client.post(
             "/api/v1/extension/prepare",
@@ -85,6 +93,17 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
         )
         assert ans_resp.status == 200
 
+        # Re-inspect with the saved answer before the user submits.
+        resolved = await client.post("/api/v1/extension/prepare", headers=auth_hdr, json={
+            **plan_request, "fields": [
+                {k: field[k] for k in ("index", "name", "label", "type", "required", "options")}
+                for field in prep["fields"]
+            ],
+        })
+        assert resolved.status == 200
+        prep = await resolved.json()
+        assert prep["pass_a"]["passed"], prep["pass_a"]["errors"]
+
         # Non-confirmed attempt (uncertain) must NOT count as submitted.
         uncertain_sync = await client.post(
             "/api/v1/extension/sync",
@@ -99,6 +118,11 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
         )
         assert uncertain_sync.status == 200
         assert (await uncertain_sync.json())["state"] == "uncertain"
+
+        repeat = await client.post("/api/v1/extension/sync", headers=auth_hdr, json={
+            "attempt_token": prep["attempt_token"], "outcome": "validation_error",
+        })
+        assert (await repeat.json())["state"] == "uncertain"
 
         # Confirmed without real employer receipt is rejected (400).
         bad_conf = await client.post(
@@ -161,6 +185,10 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
         )
         assert forged_sync.status == 409
 
+        # The earlier worker attempt in this queue must not own the assisted receipt.
+        with get_db_connection() as db:
+            db.execute("UPDATE application_queue SET attempt='previous-inspection' WHERE user_id=1")
+
         # Valid employer confirmation receipt syncs assisted submission & increments breakdown.
         good_conf = await client.post(
             "/api/v1/extension/sync",
@@ -182,6 +210,13 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
             "apply_type": "assisted",
             "evidence_level": "client_dom_and_confirmation_url",
         }
+
+        with get_db_connection() as db:
+            linked = db.execute(
+                """SELECT q.attempt=d.attempt FROM application_queue q JOIN dispatch_attempts d
+                   ON d.user_id=q.user_id AND d.job_key=q.job_key WHERE q.user_id=1"""
+            ).fetchone()[0]
+            assert linked
 
         # Duplicate prepare for same job refuses with 409.
         dup_prep = await client.post(

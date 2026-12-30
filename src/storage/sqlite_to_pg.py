@@ -221,7 +221,7 @@ def verify_sqlite_vs_postgres(sqlite_path: str, pg_dsn: str) -> dict[str, Any]:
             sc = int(sq.execute(f"SELECT COUNT(*) FROM {table} {where_clause}").fetchone()[0])
             pc = int(pg.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
             counts[table] = {"sqlite": sc, "postgres": pc}
-            if pc < sc:
+            if pc != sc:
                 mismatches[table] = {"sqlite": sc, "postgres": pc}
 
         uncertain_sq = int(
@@ -236,8 +236,19 @@ def verify_sqlite_vs_postgres(sqlite_path: str, pg_dsn: str) -> dict[str, Any]:
         apps_pg = int(
             pg.execute("SELECT COUNT(*) FROM applications WHERE status='submitted'").fetchone()[0]
         )
+        # Equal totals can conceal a missing lock or a receipt on the wrong job.
+        identity_checks = {}
+        for label, table, columns, predicate in (
+            ("uncertain", "application_queue", "user_id, job_key, target, attempt", "state='uncertain'"),
+            ("submitted", "applications", "user_id, job_id, url, apply_type, notes", "status='submitted'"),
+        ):
+            query = f"SELECT {columns} FROM {table} WHERE {predicate}"
+            source = set(sq.execute(query)) if table in present_sq else set()
+            destination = {tuple(row) for row in pg.execute(query)}
+            identity_checks[label] = source == destination
         return {
-            "ok": not mismatches and uncertain_pg >= uncertain_sq and apps_pg >= apps_sq,
+            "ok": not mismatches and all(identity_checks.values()) and uncertain_pg == uncertain_sq and apps_pg == apps_sq,
+            "identity_parity": identity_checks,
             "mismatches": mismatches,
             "uncertain_locks": {"sqlite": uncertain_sq, "postgres": uncertain_pg},
             "submitted_applications": {"sqlite": apps_sq, "postgres": apps_pg},

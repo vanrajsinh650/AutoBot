@@ -886,6 +886,7 @@ def claim(*, inspect_other_than=None, lane=None, pilot=None):
 
 
 def _claim_row(conn, row, lane):
+    host = urlsplit(row["target"]).netloc.lower()
     if getattr(conn, "is_postgres", False):
         locked = conn.execute(
             "SELECT id FROM application_queue WHERE id=? AND state=? FOR UPDATE SKIP LOCKED",
@@ -893,7 +894,16 @@ def _claim_row(conn, row, lane):
         ).fetchone()
         if not locked:
             return None
-    host = urlsplit(row["target"]).netloc.lower()
+        # Different queue rows may share a candidate or origin. Row locks alone
+        # cannot serialize those checks before the new active state is visible.
+        if lane and not conn.execute(
+            "SELECT pg_try_advisory_xact_lock(1, hashtext(?))", (host,)
+        ).fetchone()[0]:
+            return None
+        if lane == "sender" and not conn.execute(
+            "SELECT pg_try_advisory_xact_lock(CAST(? AS bigint))", (row["user_id"],)
+        ).fetchone()[0]:
+            return None
     if conn.execute(
         "select 1 from origin_cooldown where origin=? and until_ts>unixepoch()",
         (host,),

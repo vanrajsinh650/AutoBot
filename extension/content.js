@@ -152,9 +152,9 @@
   }
 
   async function populateForm(plan, resume) {
-    const destinationVerified =
-      location.origin === new URL(plan.expected_url).origin &&
-      location.pathname.replace(/\/+$/, "").startsWith(new URL(plan.expected_url).pathname.replace(/\/+$/, "").replace(/\/(apply|applications\/new)$/, ""));
+    const expected = new URL(plan.expected_url);
+    const destinationVerified = location.origin === expected.origin &&
+      location.pathname.replace(/\/+$/, "") === expected.pathname.replace(/\/+$/, "");
     if (!destinationVerified) {
       return { destinationVerified: false, validationPassed: false, mismatches: ["Destination URL mismatch"] };
     }

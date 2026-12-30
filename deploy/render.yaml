@@ -8,6 +8,8 @@ services:
     envVars:
       - key: AUTOBOT_ENV
         value: production
+      - key: AUTOBOT_REQUIRE_WORKER_HEARTBEAT
+        value: "1"
       - key: AUTOBOT_HOST
         value: 0.0.0.0
       - key: AUTOBOT_STORAGE_BACKEND
@@ -33,6 +35,8 @@ services:
       - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
       - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: AUTOBOT_EXTENSION_SECRET
         sync: false
       - key: AUTOBOT_SERVICE_TOKEN
         sync: false

@@ -50,8 +50,8 @@ jobs:
       - name: Install Python dependencies and Playwright Chromium
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          python -m playwright install chromium
+          pip install -r requirements.txt pytest pytest-asyncio reportlab
+          python -m playwright install --with-deps chromium
 
       - name: Validate Chrome extension & Cloudflare Worker JS syntax
         run: |
@@ -62,8 +62,13 @@ jobs:
 
       - name: Run live PostgreSQL, concurrency, and architecture tests
         run: |
-          pytest -v tests/test_postgres_production.py tests/test_staging_live_postgres.py tests/test_extension_and_phase5.py tests/test_final_production_architecture.py
+          python -m pytest -v tests/test_postgres_production.py tests/test_staging_live_postgres.py tests/test_extension_and_phase5.py tests/test_final_production_architecture.py
 
       - name: Run complete regression suite
         run: |
-          pytest -q
+          python -m pytest -q
+
+      - name: Build and smoke test the deployment image
+        run: |
+          docker build -t autobot-release .
+          docker run --rm autobot-release python -c "import psycopg, src.web.server, src.application.worker"

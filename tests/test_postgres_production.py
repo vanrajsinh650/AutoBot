@@ -61,10 +61,11 @@ def test_offline_pg_dialect_and_security_hardening(tmp_path, monkeypatch):
 async def test_readiness_hides_global_ops_details_from_anonymous_callers(monkeypatch):
     init_db()
     monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "1")
-    monkeypatch.setenv("AUTOBOT_SERVICE_TOKEN", "ops-secret-token-xyz")
+    monkeypatch.setenv("AUTOBOT_SERVICE_TOKEN", "fixture-edge")
+    monkeypatch.setenv("AUTOBOT_OPS_TOKEN", "ops-secret-token-xyz")
     app = create_app()
     async with TestClient(TestServer(app)) as client:
-        r_pub = await client.get("/api/v1/system/ready")
+        r_pub = await client.get("/api/v1/system/ready", headers={"X-AutoBot-Service-Token": "fixture-edge"})
         assert r_pub.status == 200
         d_pub = await r_pub.json()
         assert "queue" not in d_pub["checks"]
@@ -72,7 +73,7 @@ async def test_readiness_hides_global_ops_details_from_anonymous_callers(monkeyp
 
         r_ops = await client.get(
             "/api/v1/system/ready",
-            headers={"X-AutoBot-Service-Token": "ops-secret-token-xyz"},
+            headers={"X-AutoBot-Ops-Token": "ops-secret-token-xyz"},
         )
         assert r_ops.status == 200
         d_ops = await r_ops.json()
@@ -153,10 +154,14 @@ def test_live_pg_schema_and_sqlite_migration(live_pg, tmp_path, monkeypatch):
     assert report["verification"]["ok"] is True
     assert report["verification"]["uncertain_locks"] == {"sqlite": 1, "postgres": 1}
     assert verify_sqlite_vs_postgres(sq_path, live_pg)["ok"] is True
+    with open_postgres_connection(live_pg) as pg:
+        pg.execute("UPDATE application_queue SET job_key='c:other' WHERE state='uncertain'")
+    assert not verify_sqlite_vs_postgres(sq_path, live_pg)["ok"]
 
 
 @pytest.mark.asyncio
-async def test_live_pg_end_to_end_matching_fairness_concurrency_and_erasure(live_pg, tmp_path, monkeypatch):
+@pytest.mark.parametrize("daily_cap", [1, 150])
+async def test_live_pg_end_to_end_matching_fairness_concurrency_and_erasure(live_pg, tmp_path, monkeypatch, daily_cap):
     # Ensure JobDiscoveryEngine does not touch external network during test
     async def noop_discover(_engine):
         return []
@@ -211,16 +216,31 @@ async def test_live_pg_end_to_end_matching_fairness_concurrency_and_erasure(live
     assert len(reviewed.auto_enqueue_eligible(u2, max_batch=2)) == 2
 
     with get_db_connection() as conn:
-        conn.execute("UPDATE dispatch_policy SET cap=1 WHERE user_id=?", (u2,))
+        conn.execute("UPDATE dispatch_policy SET cap=? WHERE user_id=?", (daily_cap, u2))
+        for i in range(daily_cap - 1):
+            conn.execute(
+                """INSERT INTO application_queue(user_id,job_key,generation,version,target,state,
+                   answers,updated,sent_at) VALUES(?,?,'fixture',1,?,'uncertain','{}',unixepoch(),unixepoch())""",
+                (u2, f"c:previous-{i}", f"https://fixture.invalid/{i}"),
+            )
         u1_q = conn.execute("SELECT job_key FROM application_queue WHERE user_id=? ORDER BY id LIMIT 1", (u1,)).fetchone()["job_key"]
         conn.execute("UPDATE application_queue SET state='waiting_email_code' WHERE user_id=? AND job_key=?", (u1, u1_q))
-        u2_rows = conn.execute("SELECT * FROM application_queue WHERE user_id=? ORDER BY id ASC LIMIT 2", (u2,)).fetchall()
+        u2_rows = conn.execute("SELECT * FROM application_queue WHERE user_id=? AND state='queued' ORDER BY id ASC LIMIT 2", (u2,)).fetchall()
         j2 = reviewed.validate_current(conn, dict(u2_rows[0]))
         form2 = json.dumps({"fields": [{"name": "email", "type": "email", "label": "Email", "required": True, "value": "rohan@example.org"}], "review": "r2", "resume": j2["version_name"], "automatic": mode2["scope_revision"]})
         conn.execute(
             "UPDATE application_queue SET state='approved', form=?, answers=?, approval=?, expires=unixepoch()+3600, signature=? WHERE id=?",
             (form2, json.dumps(["rohan@example.org"]), "app_u2", dispatch.signature(j2, form2, json.dumps(["rohan@example.org"])), u2_rows[0]["id"]),
         )
+
+    # Hold successful claims uncommitted so a second connection sees the old row states.
+    with get_db_connection() as first, get_db_connection() as second:
+        b = u2_rows[1]
+        a = first.execute("SELECT * FROM application_queue WHERE id=?", (u2_rows[0]["id"],)).fetchone()
+        assert reviewed._claim_row(first, a, "inspector")
+        assert reviewed._claim_row(second, b, "inspector") is None
+        first.rollback()
+        second.rollback()
 
     claimed_sender = reviewed.claim(lane="sender")
     assert claimed_sender is not None and claimed_sender["user_id"] == u2
@@ -261,3 +281,36 @@ async def test_live_pg_end_to_end_matching_fairness_concurrency_and_erasure(live
         assert conn.execute("SELECT COUNT(*) FROM users WHERE id=?", (u1,)).fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM candidate_profiles WHERE user_id=?", (u1,)).fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM application_queue WHERE user_id=?", (u1,)).fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_pg_assisted_receipt_round_trip(live_pg, tmp_path, monkeypatch):
+    from tests.test_reviewed_pipeline import seed, URL
+
+    init_db()
+    ok, uid, _ = auth.create_user("fixture@example.org", "StrongPass!123")
+    assert ok and uid == 1
+    await seed(tmp_path, monkeypatch)
+    reviewed.set_application_mode(uid, daily_limit=1)
+    headers = {"Authorization": "Bearer " + auth.create_session(uid, "fixture@example.org")}
+    async with TestClient(TestServer(create_app())) as client:
+        prepared = await client.post("/api/v1/extension/prepare", headers=headers, json={
+            "url": URL, "fields": [{"type": "email", "name": "contact", "label": "Email", "required": True}],
+        })
+        assert prepared.status == 200, await prepared.text()
+        plan = await prepared.json()
+        with get_db_connection() as db:
+            assert dispatch.pending_assisted(db, uid) == 1
+        payload = {
+            "attempt_token": plan["attempt_token"], "outcome": "confirmed",
+            "receipt": "Application submitted! · fixture receipt",
+            "current_url": URL.removesuffix("/apply") + "/thanks",
+            "validation_passed": True, "destination_verified": True,
+        }
+        synced = await client.post("/api/v1/extension/sync", headers=headers, json=payload)
+        assert synced.status == 200, await synced.text()
+        replay = await client.post("/api/v1/extension/sync", headers=headers, json=payload)
+        assert (await replay.json())["duplicate_ignored"]
+        with get_db_connection() as db:
+            assert dispatch.pending_assisted(db, uid) == 0
+            assert dispatch.totals(db, uid, dispatch.policy(db, uid)) == (1, 1)

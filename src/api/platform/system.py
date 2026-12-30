@@ -420,10 +420,10 @@ async def get_readiness_handler(request: web.Request) -> web.Response:
     from src.storage.object_store import get_object_store
 
     uid = get_current_user_id(request)
-    svc_tok = os.getenv("AUTOBOT_SERVICE_TOKEN", "").strip()
-    svc_hdr = (request.headers.get("X-AutoBot-Service-Token") or "").strip()
+    ops_token = os.getenv("AUTOBOT_OPS_TOKEN", "").strip()
+    ops_header = (request.headers.get("X-AutoBot-Ops-Token") or "").strip()
     is_ops_caller = bool(
-        (svc_tok and svc_hdr and hmac.compare_digest(svc_hdr, svc_tok))
+        (ops_token and ops_header and hmac.compare_digest(ops_header, ops_token))
         or (uid and is_admin_user(uid))
     )
 
@@ -439,7 +439,7 @@ async def get_readiness_handler(request: web.Request) -> web.Response:
             conn.execute("SELECT 1").fetchone()
             checks["database"]["ok"] = True
             hb_rows = conn.execute(
-                "SELECT worker_id, lane, provider, status, active_claims, last_seen_at FROM worker_heartbeats WHERE last_seen_at >= ?",
+                "SELECT worker_id, lane, provider, status, active_claims, last_seen_at FROM worker_heartbeats WHERE status='running' AND last_seen_at >= ?",
                 (now_ts - 90,),
             ).fetchall()
             checks["worker"]["active_workers"] = len(hb_rows)

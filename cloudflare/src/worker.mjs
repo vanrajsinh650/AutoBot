@@ -59,7 +59,10 @@ async function handleApi(request, env, url) {
 
   // Cross-origin guard on all API calls
   const origin = request.headers.get("Origin");
-  if (origin && origin !== `${url.protocol}//${url.host}`) {
+  const extensionRequest = origin === env.AUTOBOT_EXTENSION_ORIGIN &&
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin || "") &&
+    (path.startsWith("/api/v1/extension/") || ["/api/v1/auth/login", "/api/v1/auth/me"].includes(path));
+  if (origin && !extensionRequest && origin !== `${url.protocol}//${url.host}`) {
     return jsonResponse({ error: "Cross-origin request refused." }, 403);
   }
   if (url.searchParams.has("token")) {
@@ -107,6 +110,9 @@ async function handleApi(request, env, url) {
   for (const h of ["content-type", "authorization", "cookie", "accept"]) {
     const val = request.headers.get(h);
     if (val) headers.set(h, val);
+  }
+  if (extensionRequest) {
+    headers.set("Origin", origin);
   }
   if (env.AUTOBOT_SERVICE_TOKEN) {
     headers.set("X-AutoBot-Service-Token", String(env.AUTOBOT_SERVICE_TOKEN));

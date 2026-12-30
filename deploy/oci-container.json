@@ -12,6 +12,7 @@
       "command": ["python", "-m", "src.web.server"],
       "environmentVariables": {
         "AUTOBOT_ENV": "production",
+        "AUTOBOT_REQUIRE_WORKER_HEARTBEAT": "1",
         "AUTOBOT_HOST": "0.0.0.0",
         "PORT": "8000",
         "AUTOBOT_STORAGE_BACKEND": "postgres",

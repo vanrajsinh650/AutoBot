@@ -92,15 +92,6 @@ def _active_resume(db, uid: int) -> dict | None:
            ORDER BY id DESC LIMIT 1""",
         (uid,),
     ).fetchone()
-    if row:
-        return dict(row)
-    row = db.execute(
-        """SELECT id, id AS version_number, version_name AS file_name, file_path, file_hash, object_key
-           FROM resume_versions
-           WHERE user_id=?
-           ORDER BY id DESC LIMIT 1""",
-        (uid,),
-    ).fetchone()
     return dict(row) if row else None
 
 
@@ -110,7 +101,7 @@ def _resolve_job_for_url(db, uid: int, clean_url: str, provider: str, requested_
     if requested_key and requested_key.startswith("c:"):
         row = db.execute(
             """SELECT c.*, coalesce(co.canonical_name, c.ats_tenant) AS company,
-                      coalesce(m.score, 0.0) AS score, coalesce(m.eligibility, 'eligible') AS eligibility,
+                      coalesce(m.score, 0.0) AS score, coalesce(m.eligibility, 'unknown') AS eligibility,
                       coalesce(m.generation, 'extension') AS generation
                FROM canonical_jobs c
                LEFT JOIN companies co ON co.id=c.company_id
@@ -125,7 +116,7 @@ def _resolve_job_for_url(db, uid: int, clean_url: str, provider: str, requested_
         posting = parts[2] if provider in ("greenhouse", "workable", "pinpoint") and len(parts) >= 3 else (parts[1] if len(parts) >= 2 else "")
         rows = db.execute(
             """SELECT c.*, coalesce(co.canonical_name, c.ats_tenant) AS company,
-                      coalesce(m.score, 0.0) AS score, coalesce(m.eligibility, 'eligible') AS eligibility,
+                      coalesce(m.score, 0.0) AS score, coalesce(m.eligibility, 'unknown') AS eligibility,
                       coalesce(m.generation, 'extension') AS generation
                FROM canonical_jobs c
                LEFT JOIN companies co ON co.id=c.company_id
@@ -270,6 +261,10 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
         conf = dispatch.policy(db, uid)
         used, confirmed = dispatch.totals(db, uid, conf)
         job = _resolve_job_for_url(db, uid, clean_url, provider, (body or {}).get("job_key"))
+        if dispatch.identity(job["apply_url"]) != dispatch.identity(clean_url):
+            return web.json_response({"error": "The selected job and tab differ."}, status=409)
+        if job.get("application_status") != "FORM_VERIFIED" or job.get("eligibility") != "eligible":
+            return web.json_response({"error": "An eligible verified match is required."}, status=409)
         if str(job.get("job_status") or "OPEN").upper() != "OPEN":
             return web.json_response({"error": "Vacancy is closed or expired."}, status=409)
         job.update(
@@ -344,6 +339,12 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
         fields[i]["value"] = option
         fields[i + 1]["value"] = number
 
+    def answer_scope(user_id, field, location, company, country):
+        return questions.scope(user_id, field, location, company, country) or dispatch.digest(
+            [user_id, job["job_key"], questions.clean(field["label"]), field["type"],
+             field.get("constraints"), sorted(questions.clean(o) for o in field.get("options", []))]
+        )
+
     resolved = resolve_form_fields(
         fields,
         uid=uid,
@@ -351,7 +352,7 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
         facts=facts,
         memory_rows=memory_rows,
         preferences_answers=pref_answers,
-        scope_fn=questions.scope,
+        scope_fn=answer_scope,
         suggest_fn=reviewed.suggest_screening_answers,
         location=job.get("location") or "",
         company=job.get("company") or "",
@@ -367,23 +368,7 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
             "label": f["label"],
             "type": f["type"],
             "options": f.get("options") or [],
-            "scope": (
-                questions.scope(
-                    uid,
-                    f,
-                    job.get("location") or "",
-                    job.get("company") or "",
-                    job.get("country") or "",
-                )
-                or dispatch.digest(
-                    [
-                        uid,
-                        questions.clean(f["label"]),
-                        f.get("type", "text"),
-                        sorted(questions.clean(o) for o in (f.get("options") or [])),
-                    ]
-                )
-            ),
+            "scope": f.get("scope") or answer_scope(uid, f, job.get("location"), job.get("company"), job.get("country")),
             "suggested_answer": f.get("suggested_answer") or f.get("value") or "",
             "reason": f.get("resolution_reason") or "Required employer field needs candidate answer.",
         }
@@ -405,23 +390,32 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
         "provider": provider,
         "generation": job["generation"],
         "submission_mode": "assisted",
+        "expires": now + _TOKEN_TTL_SECONDS,
         "pass_a_passed": bool(pass_a.passed),
     }
     with get_db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
         acquire_user_tx_lock(db, uid)
         conf_now = dispatch.policy(db, uid)
-        policy_exists = bool(db.execute("SELECT 1 FROM dispatch_policy WHERE user_id=?", (uid,)).fetchone())
+        pending = dispatch.pending_assisted(db, uid, excluding=job["job_key"])
         used_now, verified_now = dispatch.totals(db, uid, conf_now)
         if conf_now["paused"]:
             return web.json_response({"error": "Application engine is paused."}, status=409)
-        if policy_exists and (conf_now["cap"] <= 0 or used_now >= conf_now["cap"] or verified_now >= conf_now["goal"]):
+        if used_now + pending >= conf_now["cap"] or verified_now + pending >= conf_now["goal"]:
             return web.json_response({"error": "Daily application limit reached or cap is 0."}, status=409)
-        existing_sent = db.execute(
-            "SELECT confirmed_at FROM dispatch_attempts WHERE user_id=? AND job_key=?",
+        locked = db.execute(
+            "SELECT state, sent_at FROM application_queue WHERE user_id=? AND job_key=?",
             (uid, job["job_key"]),
         ).fetchone()
-        if existing_sent and existing_sent["confirmed_at"]:
+        if locked and (locked["sent_at"] is not None or locked["state"] in (
+            "uncertain", "submitted", "rejected", "sending", "filling", "waiting_email", "waiting_email_code",
+        )):
+            return web.json_response({"error": "An existing application requires reconciliation."}, status=409)
+        existing_sent = db.execute(
+            "SELECT confirmed_at, sent_at FROM dispatch_attempts WHERE user_id=? AND job_key=?",
+            (uid, job["job_key"]),
+        ).fetchone()
+        if existing_sent and (existing_sent["confirmed_at"] or existing_sent["sent_at"]):
             return web.json_response({"error": "Duplicate job or unresolved application alias."}, status=409)
         db.execute(
             """INSERT INTO dispatch_attempts(attempt, user_id, job_key, snapshot, sent_at, confirmed_at, proof_hash)
@@ -599,14 +593,18 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                 {"error": "Missing verified employer confirmation receipt text."},
                 status=400,
             )
-        if cur_parts.netloc.lower() != exp_parts.netloc.lower():
-            return web.json_response({"error": "Confirmation domain mismatch."}, status=400)
-        path_confirmed = bool(
-            re.search(r"/(?:thanks|thank-you|confirmation|success|submitted)/?$", cur_parts.path, re.IGNORECASE)
-        )
-        if not parsed_receipt and not path_confirmed:
+        if cur_parts.scheme != "https" or cur_parts.netloc.lower() != exp_parts.netloc.lower():
+            return web.json_response({"error": "Confirmation origin mismatch."}, status=400)
+        path = exp_parts.path.rstrip("/")
+        root = re.sub(r"/(?:apply|application|applications/new)$", "", path)
+        current_path = cur_parts.path.rstrip("/")
+        parent, _, suffix = current_path.rpartition("/")
+        path_confirmed = parent in (path, root) and suffix.lower() in {
+            "thanks", "thank-you", "confirmation", "success", "submitted",
+        }
+        if not path_confirmed:
             return web.json_response(
-                {"error": "Weak client receipt without provider confirmation ID or confirmation URL."},
+                {"error": "Confirmation URL must identify the prepared job."},
                 status=400,
             )
 
@@ -625,10 +623,12 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                 {"error": "Unknown or superseded application attempt. Re-inspect the form first."},
                 status=409,
             )
-        if existing["confirmed_at"] and outcome == "confirmed":
+        if existing["confirmed_at"]:
             return web.json_response({"synced": True, "duplicate_ignored": True, "state": "confirmed"})
 
         if outcome == "confirmed":
+            if not json.loads(existing["snapshot"]).get("pass_a_passed"):
+                return web.json_response({"error": "Prepared answers did not pass validation."}, status=409)
             cur_resume = _active_resume(db, uid)
             if not cur_resume or cur_resume["file_hash"] != claims["file_hash"] or cur_resume["version_number"] != claims["version"]:
                 return web.json_response(
@@ -636,9 +636,15 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                     status=409,
                 )
             conf_now = dispatch.policy(db, uid)
-            policy_exists = bool(db.execute("SELECT 1 FROM dispatch_policy WHERE user_id=?", (uid,)).fetchone())
+            # Resolving an uncertain attempt consumes the slot it already occupies.
+            start, end = dispatch.window(conf_now["zone"])
+            counted = db.execute(
+                """SELECT 1 FROM application_queue WHERE user_id=? AND job_key=? AND state='uncertain'
+                   AND coalesce(sent_at,updated)>=? AND coalesce(sent_at,updated)<?""",
+                (uid, job_key, start, end),
+            ).fetchone()
             used_now, verified_now = dispatch.totals(db, uid, conf_now)
-            if conf_now["paused"] or (policy_exists and (conf_now["cap"] <= 0 or used_now >= conf_now["cap"] or verified_now >= conf_now["goal"])):
+            if conf_now["paused"] or used_now - bool(counted) >= conf_now["cap"] or verified_now >= conf_now["goal"]:
                 return web.json_response(
                     {"error": "Daily application limit reached or engine paused."},
                     status=409,
@@ -668,6 +674,10 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                 "evidence_level": evidence_level,
                 "confirmation_url": current_url,
             }
+            try:
+                dispatch.check_unique(db, uid, job_key, job)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=409)
             for alias in dispatch.job_keys(db, job):
                 db.execute(
                     "INSERT OR IGNORE INTO dispatch_keys(user_id, identity, attempt) VALUES(?,?,?)",
@@ -687,6 +697,9 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                    VALUES(?,?,?,?,?,'submitted',?,'{}','{}',?, ?, '', ?, ?, ?, ?, ?, 'confirmed')
                    ON CONFLICT(user_id, job_key) DO UPDATE SET
                      state='submitted', detail=excluded.detail, receipt=excluded.receipt,
+                     attempt=excluded.attempt, approval=excluded.approval, version=excluded.version,
+                     generation=excluded.generation, provider=excluded.provider, target=excluded.target,
+                     expires=excluded.expires, lease='',
                      sent_at=coalesce(application_queue.sent_at, excluded.sent_at),
                      reason='confirmed', updated=excluded.updated""",
                 (
@@ -746,6 +759,12 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
             "validation_error": ("manual", "validation_error"),
             "missing_answer": ("review", "missing_answer"),
         }
+        previous = db.execute(
+            "SELECT state FROM application_queue WHERE user_id=? AND job_key=?",
+            (uid, job_key),
+        ).fetchone()
+        if previous and previous["state"] == "uncertain":
+            return web.json_response({"synced": True, "state": "uncertain", "reason": "uncertain"})
         q_state, q_reason = state_map.get(outcome, ("manual", "policy_restriction"))
         db.execute(
             """INSERT INTO application_queue(user_id, job_key, generation, version, target, state, detail, answers,

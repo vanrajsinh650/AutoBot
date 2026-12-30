@@ -47,13 +47,24 @@ const r5 = await worker.fetch(
   {}
 );
 const b5 = await r5.json();
-console.log(JSON.stringify({ s1: r1.status, b1, s2: r2.status, b2, s3: r3.status, b3, s4: r4.status, s5: r5.status, b5 }));
+let forwardedOrigin;
+globalThis.fetch = async (url, init) => {
+  forwardedOrigin = init.headers.get("origin");
+  return new Response(null, { status: 204 });
+};
+const origin = "chrome-extension://" + "a".repeat(32);
+const preflight = await worker.fetch(new Request("https://app.example.com/api/v1/extension/jobs", {
+  method: "OPTIONS", headers: { Origin: origin }
+}), { AUTOBOT_BACKEND_URL: "https://api.example.com", AUTOBOT_EXTENSION_ORIGIN: origin }, {});
+console.log(JSON.stringify({ preflight: preflight.status, forwardedOrigin, s1: r1.status, b1, s2: r2.status, b2, s3: r3.status, b3, s4: r4.status, s5: r5.status, b5 }));
 """
     proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
     data = json.loads(proc.stdout.strip())
     assert data["s1"] == 503 and data["b1"]["authenticated"] is False and data["b1"]["strict"] is True
     assert data["s2"] == 503 and data["b2"]["execution_backend_connected"] is False and data["b2"]["reviewed_apply"] is False
     assert data["s3"] == 503 and data["b3"]["chromium_available"] is False
+    assert data["preflight"] == 204
+    assert data["forwardedOrigin"] == "chrome-extension://" + "a" * 32
     assert data["s4"] == 502
     assert data["s5"] == 502 and data["b5"]["execution_backend_connected"] is False
 
@@ -148,6 +159,8 @@ async def test_readiness_endpoint_and_server_host_port_binding(monkeypatch):
         worker.write_worker_heartbeat("w-test-1", lane="all", provider="chromium", active_claims=0)
         r_with_worker = await client.get("/api/v1/system/ready")
         assert r_with_worker.status == 200 and (await r_with_worker.json())["checks"]["worker"]["alive"] is True
+        worker.write_worker_heartbeat("w-test-1", lane="all", provider="chromium", active_claims=0, status="stopped")
+        assert (await client.get("/readyz")).status == 503
 
 
 @pytest.mark.asyncio
