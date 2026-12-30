@@ -284,19 +284,26 @@
     return { outcome: "uncertain", detail: "No confirmation screen detected yet.", url: location.href };
   }
 
-  // Watch DOM transitions after user-initiated submission for genuine confirmation
+  // Watch DOM transitions and confirmation redirects after user-initiated submission
   let observerTimer = null;
+  let syncedOnce = false;
+  function maybeSyncConfirmed() {
+    if (syncedOnce) return;
+    const res = detectOutcome();
+    if (res.outcome === "confirmed") {
+      syncedOnce = true;
+      chrome.runtime.sendMessage({ type: "SYNC_TAB", outcome: res }).catch(() => {
+        syncedOnce = false;
+      });
+    }
+  }
   const observer = new MutationObserver(() => {
     clearTimeout(observerTimer);
-    observerTimer = setTimeout(() => {
-      const res = detectOutcome();
-      if (res.outcome === "confirmed") {
-        chrome.runtime.sendMessage({ type: "SYNC_TAB", outcome: res }).catch(() => {});
-      }
-    }, 600);
+    observerTimer = setTimeout(maybeSyncConfirmed, 600);
   });
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });
+    setTimeout(maybeSyncConfirmed, 700);
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
