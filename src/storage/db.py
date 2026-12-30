@@ -61,7 +61,7 @@ def get_db_connection(db_path: Optional[str] = None) -> Any:
     and no explicit SQLite file path override is provided, otherwise SQLite with WAL and FK enforcement).
     Includes a hard guard preventing pytest from accessing the live production SQLite database.
     """
-    if db_path is None and is_pg_backend():
+    if is_pg_backend() and (db_path is None or str(db_path) == str(get_db_path())):
         from src.storage.pg_compat import open_postgres_connection
 
         return open_postgres_connection()
@@ -123,7 +123,7 @@ _db_initialized: set[str] = set()
 
 def init_db(db_path: Optional[str] = None) -> None:
     """Initialize database tables with migrations and indexes once per process."""
-    if db_path is None and is_pg_backend():
+    if is_pg_backend() and (db_path is None or str(db_path) == str(get_db_path())):
         from src.storage.pg_compat import run_postgres_migrations
 
         key = "postgres:" + (os.environ.get("DATABASE_URL") or os.environ.get("AUTOBOT_PG_DSN") or "default")

@@ -114,6 +114,53 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
         )
         assert bad_conf.status == 400
 
+        # Weak client receipt without confirmation URL path or provider ID is rejected (400).
+        weak_conf = await client.post(
+            "/api/v1/extension/sync",
+            headers=auth_hdr,
+            json={
+                "attempt_token": prep["attempt_token"],
+                "outcome": "confirmed",
+                "receipt": "Thank you for applying",
+                "current_url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/apply",
+                "destination_verified": True,
+                "validation_passed": True,
+            },
+        )
+        assert weak_conf.status == 400
+
+        # Signed token for an unrecorded central attempt is refused (409).
+        from src.api.platform.extension import _sign_attempt
+        forged_tok = _sign_attempt({
+            "uid": 1,
+            "attempt": "unrecorded_attempt_xyz",
+            "job_key": "c:x",
+            "job_id": "x",
+            "provider": "lever",
+            "title": "Software Engineer",
+            "company": "fixture",
+            "location": "Remote",
+            "apply_url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/apply",
+            "file_hash": prep["resume"]["sha256"],
+            "version": prep["resume"]["version"],
+            "generation": "extension",
+            "score": 90.0,
+            "exp": 9999999999,
+        })
+        forged_sync = await client.post(
+            "/api/v1/extension/sync",
+            headers=auth_hdr,
+            json={
+                "attempt_token": forged_tok,
+                "outcome": "confirmed",
+                "receipt": "Application submitted! · REF999",
+                "current_url": "https://jobs.lever.co/fixture/00000000-1111-2222-3333-444444444444/thanks",
+                "destination_verified": True,
+                "validation_passed": True,
+            },
+        )
+        assert forged_sync.status == 409
+
         # Valid employer confirmation receipt syncs assisted submission & increments breakdown.
         good_conf = await client.post(
             "/api/v1/extension/sync",
@@ -128,7 +175,13 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
             },
         )
         assert good_conf.status == 200
-        assert (await good_conf.json()) == {"synced": True, "state": "confirmed", "apply_type": "assisted"}
+        good_body = await good_conf.json()
+        assert good_body == {
+            "synced": True,
+            "state": "confirmed",
+            "apply_type": "assisted",
+            "evidence_level": "client_dom_and_confirmation_url",
+        }
 
         # Duplicate prepare for same job refuses with 409.
         dup_prep = await client.post(

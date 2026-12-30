@@ -270,7 +270,7 @@ class DiscoveryScheduler:
                         db.execute("delete from board_observations where ts<unixepoch()-604800")
                 try:
                     await asyncio.to_thread(record)
-                except sqlite3.Error:
+                except Exception:
                     logger.warning("Board timing unavailable")
 
     def recover_stale_tasks(self) -> int:

@@ -229,7 +229,7 @@ def list_paid_api_jobs(
             JOIN canonical_job_sources cjs ON cjs.job_id = cj.job_id
             LEFT JOIN companies c ON c.id = cj.company_id
             WHERE {where_sql}
-            ORDER BY cj.posted_at DESC, cj.rowid DESC
+            ORDER BY cj.posted_at DESC, cj.job_id DESC
             LIMIT ? OFFSET ?
             """,
             [*params, limit, offset],

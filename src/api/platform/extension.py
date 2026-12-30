@@ -27,6 +27,7 @@ from src.application.validation import pass_a_expected_values
 from src.storage.auth import create_session
 from src.storage.db import get_candidate_profile, get_db_connection, get_profile_facts
 from src.storage.object_store import materialize_object
+from src.storage.pg_compat import acquire_user_tx_lock
 from src.web.protection import local_request
 
 _TOKEN_TTL_SECONDS = 3600
@@ -37,9 +38,16 @@ def _signing_secret() -> bytes:
         os.getenv("AUTOBOT_EXTENSION_SECRET")
         or os.getenv("AUTOBOT_SERVICE_TOKEN")
         or os.getenv("SECRET_KEY")
-        or os.getenv("AUTOBOT_DB_PATH")
-        or "autobot-local-extension-signing-key"
-    )
+        or ""
+    ).strip()
+    if not secret:
+        in_prod = (
+            os.getenv("AUTOBOT_ENV", "").strip().lower() == "production"
+            or os.getenv("AUTOBOT_STRICT_AUTH") == "1"
+        )
+        if in_prod and not os.getenv("PYTEST_CURRENT_TEST"):
+            raise RuntimeError("Extension signing secret must be configured in production.")
+        secret = os.getenv("AUTOBOT_DB_PATH") or "autobot-local-extension-signing-key"
     return hashlib.sha256(secret.encode("utf-8")).digest()
 
 
@@ -384,6 +392,47 @@ async def extension_prepare_handler(request: web.Request) -> web.Response:
     ]
     attempt = uuid.uuid4().hex
     now = int(time.time())
+    snapshot = {
+        "job_id": job["job_id"],
+        "ats_job_id": job.get("ats_job_id") or "",
+        "title": job["title"],
+        "company": job["company"],
+        "location": job["location"],
+        "score": float(job.get("score") or 0.0),
+        "version": resume["version_number"],
+        "file_hash": resume["file_hash"],
+        "apply_url": clean_url,
+        "provider": provider,
+        "generation": job["generation"],
+        "submission_mode": "assisted",
+        "pass_a_passed": bool(pass_a.passed),
+    }
+    with get_db_connection() as db:
+        db.execute("BEGIN IMMEDIATE")
+        acquire_user_tx_lock(db, uid)
+        conf_now = dispatch.policy(db, uid)
+        policy_exists = bool(db.execute("SELECT 1 FROM dispatch_policy WHERE user_id=?", (uid,)).fetchone())
+        used_now, verified_now = dispatch.totals(db, uid, conf_now)
+        if conf_now["paused"]:
+            return web.json_response({"error": "Application engine is paused."}, status=409)
+        if policy_exists and (conf_now["cap"] <= 0 or used_now >= conf_now["cap"] or verified_now >= conf_now["goal"]):
+            return web.json_response({"error": "Daily application limit reached or cap is 0."}, status=409)
+        existing_sent = db.execute(
+            "SELECT confirmed_at FROM dispatch_attempts WHERE user_id=? AND job_key=?",
+            (uid, job["job_key"]),
+        ).fetchone()
+        if existing_sent and existing_sent["confirmed_at"]:
+            return web.json_response({"error": "Duplicate job or unresolved application alias."}, status=409)
+        db.execute(
+            """INSERT INTO dispatch_attempts(attempt, user_id, job_key, snapshot, sent_at, confirmed_at, proof_hash)
+               VALUES(?,?,?,?,0,NULL,NULL)
+               ON CONFLICT(user_id, job_key) DO UPDATE SET
+                 attempt=CASE WHEN dispatch_attempts.confirmed_at IS NULL THEN excluded.attempt ELSE dispatch_attempts.attempt END,
+                 snapshot=CASE WHEN dispatch_attempts.confirmed_at IS NULL THEN excluded.snapshot ELSE dispatch_attempts.snapshot END""",
+            (attempt, uid, job["job_key"], json.dumps(snapshot)),
+        )
+        db.commit()
+
     attempt_token = _sign_attempt(
         {
             "uid": uid,
@@ -534,36 +583,66 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
             )
         lines = [line.strip() for line in receipt.splitlines() if line.strip()]
         adapter = ADAPTERS[provider]
-        has_receipt_phrase = any(
-            adapter.parse_receipt(line)
-            or re.search(
+        parsed_receipt = any(adapter.parse_receipt(line) for line in lines)
+        generic_phrase = any(
+            re.search(
                 r"(?:thank you for applying|application (?:has been )?(?:received|submitted)|application submitted)",
                 line,
                 re.IGNORECASE,
             )
             for line in lines
         )
-        if not receipt or not has_receipt_phrase:
+        cur_parts = urlsplit(current_url)
+        exp_parts = urlsplit(claims["apply_url"])
+        if not receipt or (not parsed_receipt and not generic_phrase):
             return web.json_response(
                 {"error": "Missing verified employer confirmation receipt text."},
                 status=400,
             )
-        if urlsplit(current_url).netloc.lower() != urlsplit(claims["apply_url"]).netloc.lower():
+        if cur_parts.netloc.lower() != exp_parts.netloc.lower():
             return web.json_response({"error": "Confirmation domain mismatch."}, status=400)
+        path_confirmed = bool(
+            re.search(r"/(?:thanks|thank-you|confirmation|success|submitted)/?$", cur_parts.path, re.IGNORECASE)
+        )
+        if not parsed_receipt and not path_confirmed:
+            return web.json_response(
+                {"error": "Weak client receipt without provider confirmation ID or confirmation URL."},
+                status=400,
+            )
 
     now = int(time.time())
     job_key = claims["job_key"]
     attempt = claims["attempt"]
     with get_db_connection() as db:
         db.execute("BEGIN IMMEDIATE")
+        acquire_user_tx_lock(db, uid)
         existing = db.execute(
-            "SELECT confirmed_at FROM dispatch_attempts WHERE attempt=? AND user_id=?",
-            (attempt, uid),
+            "SELECT attempt, snapshot, confirmed_at FROM dispatch_attempts WHERE attempt=? AND user_id=? AND job_key=?",
+            (attempt, uid, job_key),
         ).fetchone()
-        if existing and existing["confirmed_at"] and outcome == "confirmed":
+        if not existing:
+            return web.json_response(
+                {"error": "Unknown or superseded application attempt. Re-inspect the form first."},
+                status=409,
+            )
+        if existing["confirmed_at"] and outcome == "confirmed":
             return web.json_response({"synced": True, "duplicate_ignored": True, "state": "confirmed"})
 
         if outcome == "confirmed":
+            cur_resume = _active_resume(db, uid)
+            if not cur_resume or cur_resume["file_hash"] != claims["file_hash"] or cur_resume["version_number"] != claims["version"]:
+                return web.json_response(
+                    {"error": "Active resume changed after inspection. Re-inspect the form before confirming."},
+                    status=409,
+                )
+            conf_now = dispatch.policy(db, uid)
+            policy_exists = bool(db.execute("SELECT 1 FROM dispatch_policy WHERE user_id=?", (uid,)).fetchone())
+            used_now, verified_now = dispatch.totals(db, uid, conf_now)
+            if conf_now["paused"] or (policy_exists and (conf_now["cap"] <= 0 or used_now >= conf_now["cap"] or verified_now >= conf_now["goal"])):
+                return web.json_response(
+                    {"error": "Daily application limit reached or engine paused."},
+                    status=409,
+                )
             job = _resolve_job_for_url(db, uid, claims["apply_url"], provider, job_key)
             existing_app = db.execute(
                 "SELECT id FROM applications WHERE user_id=? AND job_id=? AND status='submitted'",
@@ -572,6 +651,9 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
             if existing_app:
                 return web.json_response({"synced": True, "duplicate_ignored": True, "state": "confirmed"})
             approval = uuid.uuid4().hex
+            evidence_level = "provider_receipt_and_url" if (parsed_receipt and path_confirmed) else (
+                "provider_receipt" if parsed_receipt else "client_dom_and_confirmation_url"
+            )
             snapshot = {
                 "job_id": claims["job_id"],
                 "title": claims["title"],
@@ -583,6 +665,8 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                 "apply_url": claims["apply_url"],
                 "approval": approval,
                 "submission_mode": "assisted",
+                "evidence_level": evidence_level,
+                "confirmation_url": current_url,
             }
             for alias in dispatch.job_keys(db, job):
                 db.execute(
@@ -593,7 +677,8 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                 """INSERT INTO dispatch_attempts(attempt, user_id, job_key, snapshot, sent_at, confirmed_at, proof_hash)
                    VALUES(?,?,?,?,?,?,?)
                    ON CONFLICT(user_id, job_key) DO UPDATE SET
-                     confirmed_at=excluded.confirmed_at, proof_hash=excluded.proof_hash""",
+                     attempt=excluded.attempt, snapshot=excluded.snapshot,
+                     sent_at=excluded.sent_at, confirmed_at=excluded.confirmed_at, proof_hash=excluded.proof_hash""",
                 (attempt, uid, job_key, json.dumps(snapshot), now, now, dispatch.digest(receipt)),
             )
             db.execute(
@@ -646,7 +731,12 @@ async def extension_sync_handler(request: web.Request) -> web.Response:
                 "Browser-assisted submission confirmed.",
                 code="confirmed",
             )
-            return web.json_response({"synced": True, "state": "confirmed", "apply_type": "assisted"})
+            return web.json_response({
+                "synced": True,
+                "state": "confirmed",
+                "apply_type": "assisted",
+                "evidence_level": evidence_level,
+            })
 
         state_map = {
             "uncertain": ("uncertain", "uncertain"),

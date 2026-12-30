@@ -40,7 +40,7 @@ def enqueue(conn, uid, discover=False):
         WHERE user_id=? AND is_active=1 ORDER BY id DESC LIMIT 1
         ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,
         generation=excluded.generation,state='queued',scored=0,warning='',
-        discover=max(search_runs.discover,excluded.discover),updated=excluded.updated
+        discover=CASE WHEN search_runs.discover > excluded.discover THEN search_runs.discover ELSE excluded.discover END,updated=excluded.updated
     """,
         (uuid.uuid4().hex, int(discover), uid),
     )
@@ -160,14 +160,19 @@ def score_batch(run, source, cursor, context):
     scope = "AND (b.owner_user_id IS NULL OR b.owner_user_id = ?)" if table == "jobs" else ""
     params = (cursor, uid, uid, gen) if scope else (cursor, uid, gen)
     with get_db_connection() as conn:
+        seq_col = (
+            "b.seq_id"
+            if getattr(conn, "is_postgres", False) and table == "canonical_jobs"
+            else ("b.id" if getattr(conn, "is_postgres", False) else "b.rowid")
+        )
         rows = conn.execute(
             f"""
-            SELECT b.rowid AS seq, '{prefix}'||{key} AS k,{revision} AS rev,title,description,
+            SELECT {seq_col} AS seq, '{prefix}'||{key} AS k,{revision} AS rev,title,description,
                 location,country,employment_type,{extra}
-            FROM {table} b WHERE b.rowid < ? AND {active} {scope}
+            FROM {table} b WHERE {seq_col} < ? AND {active} {scope}
             AND NOT EXISTS (SELECT 1 FROM job_matches m WHERE m.user_id=? AND m.generation=?
                 AND m.job_key='{prefix}'||b.{key} AND m.revision={revision})
-            ORDER BY b.rowid DESC LIMIT 600
+            ORDER BY {seq_col} DESC LIMIT 600
         """,
             params,
         ).fetchall()
@@ -214,6 +219,8 @@ def score_batch(run, source, cursor, context):
 
 def _save_scores(uid, gen, results):
     """Retry a rolled-back local write only. Never repeat discovery or dispatch."""
+    from src.storage.pg_compat import is_transient_db_error
+
     for attempt in range(4):
         try:
             with get_db_connection() as conn:
@@ -225,11 +232,19 @@ def _save_scores(uid, gen, results):
                 ).rowcount:
                     return False
                 conn.executemany(
-                    "INSERT OR REPLACE INTO job_matches VALUES(?,?,?,?,?,?,?)", results
+                    """INSERT INTO job_matches(user_id,job_key,generation,revision,score,eligibility,provider)
+                       VALUES(?,?,?,?,?,?,?)
+                       ON CONFLICT(user_id,job_key) DO UPDATE SET
+                         generation=excluded.generation,
+                         revision=excluded.revision,
+                         score=excluded.score,
+                         eligibility=excluded.eligibility,
+                         provider=excluded.provider""",
+                    results,
                 )
             return True
-        except sqlite3.OperationalError as exc:
-            if attempt == 3 or "locked" not in str(exc).lower():
+        except Exception as exc:
+            if attempt == 3 or not is_transient_db_error(exc):
                 raise
             time.sleep(0.25 * 2**attempt)
 
@@ -346,7 +361,7 @@ def ranked_portals(conn, uid, threshold, category, platform, search, limit, offs
     where = (
         """ FROM job_matches m
         LEFT JOIN canonical_jobs c ON m.job_key LIKE 'c:%' AND c.job_id=substr(m.job_key,3)
-        LEFT JOIN jobs j ON m.job_key LIKE 'j:%' AND j.id=substr(m.job_key,3)
+        LEFT JOIN jobs j ON m.job_key LIKE 'j:%' AND CAST(j.id AS TEXT)=substr(m.job_key,3)
         LEFT JOIN companies co ON co.id=c.company_id
         """
         + BOARD_JOIN

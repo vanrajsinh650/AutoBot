@@ -116,19 +116,72 @@ def delete_user_account_and_data(
         )
 
         with get_db_connection(db_path) as conn:
-            # Nullify audit log user references for any historical entries
+            # Purge remote/local object-store artifacts bound to this tenant
+            try:
+                from src.storage.object_store import get_object_store
+
+                store = get_object_store()
+                for row in conn.execute(
+                    "SELECT object_key FROM resume_versions WHERE user_id = ? AND coalesce(object_key,'') != ''",
+                    (user_id,),
+                ).fetchall():
+                    try:
+                        store.delete(row[0])
+                    except Exception:
+                        pass
+                for row in conn.execute(
+                    "SELECT before_png, after_png FROM application_queue WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall():
+                    for pname in (row[0], row[1]):
+                        if pname:
+                            try:
+                                store.delete(f"proofs/{user_id}/{pname}")
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+
+            # Nullify audit log user references for historical entries
             conn.execute("UPDATE audit_logs SET user_id = NULL WHERE user_id = ?", (user_id,))
-            # Explicitly delete all tenant-scoped data in strict leaf-to-root dependency order
-            conn.execute("DELETE FROM job_alerts WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM application_events WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM application_packs WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM match_evaluations WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM resume_evidence WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM resume_versions WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM candidate_profiles WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM job_preferences WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM applications WHERE user_id = ?", (user_id,))
+            # Delete alert notifications scoped to this user's alerts
+            conn.execute(
+                "DELETE FROM alert_notifications WHERE alert_id IN (SELECT id FROM job_alerts WHERE user_id = ?)",
+                (user_id,),
+            )
+            # Explicitly delete all tenant-scoped tables in strict leaf-to-root dependency order
+            for tbl, col in (
+                ("job_alerts", "user_id"),
+                ("application_events", "user_id"),
+                ("application_packs", "user_id"),
+                ("match_evaluations", "user_id"),
+                ("resume_evidence", "user_id"),
+                ("profile_facts", "user_id"),
+                ("job_matches", "user_id"),
+                ("search_runs", "user_id"),
+                ("attempt_events", "user_id"),
+                ("dispatch_keys", "user_id"),
+                ("dispatch_attempts", "user_id"),
+                ("application_queue", "user_id"),
+                ("dispatch_policy", "user_id"),
+                ("review_memory_rules", "user_id"),
+                ("review_memory", "user_id"),
+                ("learned_qa_rules", "user_id"),
+                ("pending_form_questions", "user_id"),
+                ("resume_match_cache", "user_id"),
+                ("groq_usage_logs", "user_id"),
+                ("browser_usage_logs", "user_id"),
+                ("resume_versions", "user_id"),
+                ("candidate_profiles", "user_id"),
+                ("job_preferences", "user_id"),
+                ("user_sessions", "user_id"),
+                ("applications", "user_id"),
+                ("jobs", "owner_user_id"),
+            ):
+                try:
+                    conn.execute(f"DELETE FROM {tbl} WHERE {col} = ?", (user_id,))
+                except Exception:
+                    pass
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
             conn.commit()
 

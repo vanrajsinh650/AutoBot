@@ -184,9 +184,12 @@ async def delete_portals_handler(request: web.Request) -> web.Response:
             return web.json_response({"error": "No job_ids or 'all' flag provided for deletion."}, status=400)
         deleted = delete_portal_jobs(job_ids=job_ids, user_id=user_id)
         return web.json_response({"success": True, "deleted_count": deleted, "message": f"Successfully deleted {deleted} job(s)."})
-    except sqlite3.Error:
-        logger.exception("Could not delete portal jobs")
-        return web.json_response({"error":"Could not delete portal jobs."},status=500)
+    except Exception as exc:
+        from src.storage.pg_compat import is_integrity_error, is_transient_db_error
+        if is_integrity_error(exc) or is_transient_db_error(exc):
+            logger.exception("Could not delete portal jobs")
+            return web.json_response({"error": "Could not delete portal jobs."}, status=500)
+        raise
 
 
 async def apply_portals_bot_handler(request: web.Request) -> web.Response:
@@ -681,10 +684,13 @@ async def reviewed_applications(request: web.Request) -> web.Response:
             previews = await asyncio.to_thread(queue_action, uid, body)
             if body.get("action") == "preview":
                 return web.json_response({"previews":previews})
-        except sqlite3.IntegrityError:
-            return web.json_response({"error": "This application is already in your queue."}, status=409)
-        except (ValueError, TypeError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+        except Exception as exc:
+            from src.storage.pg_compat import is_integrity_error
+            if is_integrity_error(exc):
+                return web.json_response({"error": "This application is already in your queue."}, status=409)
+            if isinstance(exc, (ValueError, TypeError)):
+                return web.json_response({"error": str(exc)}, status=400)
+            raise
     from src.application.email_code import challenge
 
     snapshot = await asyncio.to_thread(queue_snapshot, uid, cursor)

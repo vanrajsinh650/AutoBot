@@ -411,19 +411,27 @@ async def ats_webhook_handler(request: web.Request) -> web.Response:
 
 
 async def get_readiness_handler(request: web.Request) -> web.Response:
-    """Verify real database connectivity, object storage, browser provider, worker heartbeat, and queue health."""
+    """Verify real database connectivity, object storage, browser provider, and worker heartbeat without leaking private ops data."""
+    import hmac
     import time
 
     from src.browser.backends.provider_factory import get_browser_backend
-    from src.storage.db import is_pg_backend
+    from src.storage.db import is_admin_user, is_pg_backend
     from src.storage.object_store import get_object_store
+
+    uid = get_current_user_id(request)
+    svc_tok = os.getenv("AUTOBOT_SERVICE_TOKEN", "").strip()
+    svc_hdr = (request.headers.get("X-AutoBot-Service-Token") or "").strip()
+    is_ops_caller = bool(
+        (svc_tok and svc_hdr and hmac.compare_digest(svc_hdr, svc_tok))
+        or (uid and is_admin_user(uid))
+    )
 
     checks: dict[str, Any] = {
         "database": {"ok": False, "backend": "postgres" if is_pg_backend() else "sqlite"},
         "object_store": {"ok": False},
         "browser": {"provider": os.getenv("AUTOBOT_BROWSER_PROVIDER", "chromium"), "configured": False},
         "worker": {"alive": False, "active_workers": 0, "stale_after_seconds": 90},
-        "queue": {"queued": 0, "review": 0, "uncertain": 0, "stale_leases": 0},
     }
     now_ts = int(time.time())
     try:
@@ -436,20 +444,21 @@ async def get_readiness_handler(request: web.Request) -> web.Response:
             ).fetchall()
             checks["worker"]["active_workers"] = len(hb_rows)
             checks["worker"]["alive"] = len(hb_rows) > 0
-            checks["worker"]["workers"] = [dict(r) for r in hb_rows]
-            q_row = conn.execute(
-                """
-                SELECT
-                    COUNT(*) FILTER (WHERE state='queued') AS queued,
-                    COUNT(*) FILTER (WHERE state='review') AS review,
-                    COUNT(*) FILTER (WHERE state='uncertain') AS uncertain,
-                    COUNT(*) FILTER (WHERE state IN ('inspecting','filling','sending') AND updated < ?) AS stale_leases
-                FROM application_queue
-                """,
-                (now_ts - 600,),
-            ).fetchone()
-            if q_row:
-                checks["queue"] = {k: int(q_row[k] or 0) for k in ("queued", "review", "uncertain", "stale_leases")}
+            if is_ops_caller:
+                checks["worker"]["workers"] = [dict(r) for r in hb_rows]
+                q_row = conn.execute(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (WHERE state='queued') AS queued,
+                        COUNT(*) FILTER (WHERE state='review') AS review,
+                        COUNT(*) FILTER (WHERE state='uncertain') AS uncertain,
+                        COUNT(*) FILTER (WHERE state IN ('inspecting','filling','sending') AND updated < ?) AS stale_leases
+                    FROM application_queue
+                    """,
+                    (now_ts - 600,),
+                ).fetchone()
+                if q_row:
+                    checks["queue"] = {k: int(q_row[k] or 0) for k in ("queued", "review", "uncertain", "stale_leases")}
     except Exception as exc:  # noqa: BLE001
         checks["database"]["error"] = type(exc).__name__
 

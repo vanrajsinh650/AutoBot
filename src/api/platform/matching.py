@@ -104,7 +104,7 @@ async def batch_evaluate_handler(request: web.Request) -> web.Response:
                     FROM canonical_jobs cj
                     LEFT JOIN companies c ON c.id = cj.company_id
                     WHERE cj.job_status = 'OPEN' AND cj.application_status IN ('FORM_VERIFIED', 'FORM_EMBEDDED')
-                    ORDER BY cj.rowid DESC
+                    ORDER BY cj.posted_at DESC, cj.discovered_at DESC, cj.job_id DESC
                     LIMIT ?
                     """,
                     (limit,),

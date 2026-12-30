@@ -52,6 +52,10 @@ def staging_backend(monkeypatch, isolated_test_database):
     """
     monkeypatch.setenv("AUTOBOT_STORAGE_BACKEND", "postgres")
     monkeypatch.setenv("AUTOBOT_STRICT_AUTH", "1")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("AUTOBOT_PG_DSN", raising=False)
+    monkeypatch.delenv("AUTOBOT_PG_HOST", raising=False)
+    monkeypatch.delenv("AUTOBOT_PG_PRIMARY", raising=False)
 
     db_path = isolated_test_database  # str path provided by the autouse fixture
 

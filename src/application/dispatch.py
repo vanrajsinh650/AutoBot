@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 from src.storage.db import get_db_connection
+from src.storage.pg_compat import acquire_user_tx_lock
 
 VERSION = "reviewed/2"
 
@@ -304,6 +305,7 @@ def reserve(task):
 
     with get_db_connection() as db:
         db.execute("begin immediate")
+        acquire_user_tx_lock(db, task["user_id"])
         row = db.execute(
             """select * from application_queue where id=? and user_id=? and state='sending'
             and lease=? and approval=? and sent_at is null and updated>unixepoch()-600""",

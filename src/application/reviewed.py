@@ -815,16 +815,17 @@ def claim(*, inspect_other_than=None, lane=None, pilot=None):
         ).fetchall()
         for row in stale:
             dispatch.event(conn, row, row["state"], row["detail"])
-        if (
-            lane == "sender"
-            and conn.execute(
-                "select 1 from application_queue where state in ('filling','sending','waiting_email','waiting_email_code')"
-            ).fetchone()
-        ):
-            return None
         if pilot is not None:
             pilot.audit(conn)
         clauses = ["q.state in ('queued','approved')", "coalesce(p.paused,0)=0"]
+        if lane == "sender":
+            clauses.append(
+                """NOT EXISTS (
+                    SELECT 1 FROM application_queue active_send
+                    WHERE active_send.user_id=q.user_id
+                      AND active_send.state IN ('filling','sending','waiting_email','waiting_email_code')
+                )"""
+            )
         params: list = []
         if pilot:
             clauses.append("q.user_id=?")
@@ -896,6 +897,11 @@ def _claim_row(conn, row, lane):
     if conn.execute(
         "select 1 from origin_cooldown where origin=? and until_ts>unixepoch()",
         (host,),
+    ).fetchone():
+        return None
+    if lane == "sender" and conn.execute(
+        "select 1 from application_queue where user_id=? and state in ('filling','sending','waiting_email','waiting_email_code')",
+        (row["user_id"],),
     ).fetchone():
         return None
     if lane:

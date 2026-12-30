@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from src.storage.db import get_db_connection, get_db_path, init_db, log_audit
+from src.storage.pg_compat import is_integrity_error
 from src.utils.logger import logger
 
 PBKDF2_ITERATIONS = 600_000
@@ -64,7 +65,6 @@ def create_user(
     if len(password) < 6:
         return False, None, "Password must be at least 6 characters."
 
-    db_path = db_path or get_db_path()
     init_db(db_path)
     now = datetime.now().isoformat()
     hashed = hash_password(password)
@@ -111,10 +111,10 @@ def create_user(
             db_path=db_path,
         )
         return True, user_id, "User registered successfully."
-    except sqlite3.IntegrityError:
-        return False, None, "A user with this email already exists."
-    except sqlite3.Error:
-        logger.error("Database error registering user")
+    except Exception as exc:
+        if is_integrity_error(exc):
+            return False, None, "A user with this email already exists."
+        logger.error("Database error registering user (%s)", type(exc).__name__)
         return False, None, "Registration could not be completed."
 
 
@@ -187,7 +187,6 @@ def authenticate_user(
             f"Too many failed login attempts. Account temporarily locked for {remaining_sec} seconds.",
         )
 
-    db_path = db_path or get_db_path()
     init_db(db_path)
 
     with get_db_connection(db_path) as conn:
@@ -275,8 +274,8 @@ def validate_session(
                     "email": row["email"],
                     "expires_at": expiry,
                 }
-    except (sqlite3.Error, ValueError):
-        logger.warning("Session validation failed")
+    except Exception as exc:
+        logger.warning("Session validation failed (%s)", type(exc).__name__)
     return None
 
 
