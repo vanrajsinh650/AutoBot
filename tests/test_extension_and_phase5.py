@@ -141,9 +141,18 @@ async def test_extension_prepare_resume_sync_and_cors(tmp_path, monkeypatch):
         )
         assert dup_prep.status == 409
 
-        # Queue snapshot reflects assisted_submitted == 1 cleanly.
+        # Queue snapshot reflects assisted_submitted == 1 cleanly without double-counting automatically_submitted.
+        db_sync = get_db_connection()
+        db_sync.execute(
+            """UPDATE application_queue
+               SET form = json_set(coalesce(nullif(form, ''), '{}'), '$.automatic', 1)
+               WHERE user_id=1"""
+        )
+        db_sync.commit()
+        db_sync.close()
         snap = await (await client.get("/api/v1/applications/reviewed", headers={"Authorization": f"Bearer {tok}"})).json()
         assert snap["report"]["breakdown"]["assisted_submitted"] == 1
+        assert snap["report"]["breakdown"]["automatically_submitted"] == 0
         assert snap["report"]["breakdown"]["confirmed"] == 1
 
     with get_db_connection() as db:

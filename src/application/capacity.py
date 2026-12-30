@@ -131,9 +131,15 @@ def report(db, uid, conf, used, verified, groups, forms=None):
     ).fetchall():
         app_modes[r_app["mode"]] = int(r_app["cnt"])
     auto_confirmed = db.execute(
-        """SELECT count(*) FROM application_queue
-           WHERE user_id=? AND state='submitted' AND coalesce(receipt,'')!=''
-             AND json_valid(form) AND json_extract(form,'$.automatic') IS NOT NULL""",
+        """SELECT count(*) FROM application_queue q
+           WHERE q.user_id=? AND q.state='submitted' AND coalesce(q.receipt,'')!=''
+             AND json_valid(q.form) AND json_extract(q.form,'$.automatic') IS NOT NULL
+             AND coalesce(q.detail,'') NOT LIKE 'Browser-assisted%'
+             AND NOT EXISTS (
+                 SELECT 1 FROM applications a
+                 WHERE a.user_id=q.user_id AND a.job_id=q.job_key
+                   AND coalesce(a.apply_type,'')='assisted'
+             )""",
         (uid,),
     ).fetchone()[0]
     auto_submitted = max(app_modes.get("automatic", 0), int(auto_confirmed or 0))
