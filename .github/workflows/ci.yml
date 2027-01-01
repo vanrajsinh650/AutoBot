@@ -64,11 +64,23 @@ jobs:
         run: |
           python -m pytest -v tests/test_postgres_production.py tests/test_staging_live_postgres.py tests/test_extension_and_phase5.py tests/test_final_production_architecture.py
 
-      - name: Run complete regression suite
-        run: |
-          python -m pytest -q
-
       - name: Build and smoke test the deployment image
         run: |
           docker build -t autobot-release .
-          docker run --rm autobot-release python -c "import psycopg, src.web.server, src.application.worker"
+          docker run --rm -i autobot-release python - <<'PY'
+          import psycopg
+          import src.application.worker
+          import src.web.server
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as playwright:
+              browser = playwright.chromium.launch()
+              try:
+                  assert browser.new_page().url == "about:blank"
+              finally:
+                  browser.close()
+          PY
+
+      - name: Run complete regression suite
+        run: |
+          python -m pytest -q -ra

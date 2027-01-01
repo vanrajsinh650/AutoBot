@@ -9,6 +9,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Playwright's bundled Node runtime needs libatomic before it can install Chromium.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt ./
 COPY src/scraping/requirements.txt src/scraping/requirements.txt
 RUN pip install -r requirements.txt && python -m playwright install --with-deps chromium
