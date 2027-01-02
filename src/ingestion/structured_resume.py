@@ -67,6 +67,12 @@ KNOWN_SPOKEN_LANGUAGES = [
     "English", "Hindi", "Gujarati", "Marathi", "Tamil", "Telugu", "Kannada",
     "Bengali", "Punjabi", "Spanish", "French", "German", "Japanese", "Mandarin",
 ]
+PROFESSIONAL_SKILLS = [
+    "Agile", "Scrum", "Leadership", "Mentoring", "System Design", "Communication",
+    "Teamwork", "Problem Solving", "Project Management", "Cross-functional Collaboration",
+    "Code Review", "Technical Writing", "Architecture", "Stakeholder Management",
+    "Debugging", "Performance Optimization", "Testing", "Documentation",
+]
 
 COUNTRY_CALLING_CODES = {
     "+91": "+91",
@@ -421,7 +427,7 @@ def _build_fact_provenance(profile: Dict[str, Any], chunks: List[DocumentChunk])
     all_text = "\n".join(c.content for c in chunks)
     facts: List[Dict[str, Any]] = []
 
-    def add_fact(key: str, category: str, value: Any, support: str = "", status: str = "extracted"):
+    def add_fact(key: str, category: str, value: Any, support: str = "", status: str = "extracted", confidence: float = 0.85):
         if value in ("", None, [], {}):
             return
         facts.append({
@@ -431,6 +437,7 @@ def _build_fact_provenance(profile: Dict[str, Any], chunks: List[DocumentChunk])
             "source": "resume_parser",
             "supporting_text": (support or str(value))[:400],
             "verification_status": status,
+            "confidence": round(confidence, 2),
         })
 
     for key in (
@@ -441,33 +448,36 @@ def _build_fact_provenance(profile: Dict[str, Any], chunks: List[DocumentChunk])
         val = profile.get(key)
         if val:
             support = val if str(val) in all_text else profile.get("contact_info", {}).get(key, str(val))
-            add_fact(key, "personal", val, support=str(support), status="verified")
+            add_fact(key, "personal", val, support=str(support), status="verified", confidence=0.95)
 
     for i, edu in enumerate(profile.get("education") or []):
         if edu.get("institution"):
-            add_fact(f"education.{i}.institution", "education", edu["institution"], edu.get("raw_text", ""))
+            add_fact(f"education.{i}.institution", "education", edu["institution"], edu.get("raw_text", ""), confidence=0.9)
         for sub in ("university", "college", "degree", "specialization", "graduation_date", "expected_graduation_date", "cgpa_or_percentage"):
             if edu.get(sub):
-                add_fact(f"education.{i}.{sub}", "education", edu[sub], edu.get("raw_text", ""))
+                add_fact(f"education.{i}.{sub}", "education", edu[sub], edu.get("raw_text", ""), confidence=0.88)
 
     if profile.get("explicit_years_experience"):
-        add_fact("explicit_years_experience", "experience", profile["explicit_years_experience"], status="verified")
+        add_fact("explicit_years_experience", "experience", profile["explicit_years_experience"], status="verified", confidence=0.95)
     if profile.get("current_employer"):
-        add_fact("current_employer", "experience", profile["current_employer"])
+        add_fact("current_employer", "experience", profile["current_employer"], confidence=0.88)
     for i, exp in enumerate(profile.get("experience") or []):
         add_fact(
             f"experience.{i}",
             "experience",
             {"role": exp.get("role", ""), "company": exp.get("company", ""), "start_date": exp.get("start_date", ""), "end_date": exp.get("end_date", ""), "is_internship": exp.get("is_internship", False)},
             exp.get("raw_text", ""),
+            confidence=0.88,
         )
-    for tech_key in ("programming_languages", "frameworks", "libraries", "databases", "cloud_platforms", "dev_tools", "ml_technologies", "spoken_languages", "technical_skills"):
+    for tech_key in ("programming_languages", "frameworks", "libraries", "databases", "cloud_platforms", "dev_tools", "ml_technologies", "spoken_languages", "technical_skills", "professional_skills"):
         if profile.get(tech_key):
-            add_fact(tech_key, "technical", profile[tech_key], status="verified")
+            add_fact(tech_key, "technical", profile[tech_key], status="verified", confidence=0.92)
     for i, proj in enumerate(profile.get("projects") or []):
-        add_fact(f"project.{i}", "project", proj, proj.get("description", ""))
+        add_fact(f"project.{i}", "project", proj, proj.get("description", ""), confidence=0.85)
     for i, cert in enumerate(profile.get("certifications") or []):
-        add_fact(f"certification.{i}", "certification", cert, str(cert.get("name", "")))
+        add_fact(f"certification.{i}", "certification", cert, str(cert.get("name", "")), confidence=0.85)
+    for i, ach in enumerate(profile.get("achievements") or []):
+        add_fact(f"achievement.{i}", "achievement", ach, str(ach.get("description", "")), confidence=0.80)
     return facts
 
 
@@ -678,6 +688,7 @@ def parse_structured_profile(
         "headline": contact.get("headline") or (f"{experiences[0]['role']}" if experiences else ""),
         "summary": summary,
         "technical_skills": tech_skills,
+        "professional_skills": _match_skill_list(all_text, PROFESSIONAL_SKILLS),
         "primary_skills": primary_skills,
         "secondary_skills": secondary_skills,
         "programming_languages": sorted(set(programming_languages)),

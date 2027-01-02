@@ -88,6 +88,7 @@ class MatchBreakdown:
     missing_requirements: List[str]
     evidence_references: List[Dict[str, Any]]
     explanation: str
+    extra_scores: Dict[str, float] = field(default_factory=dict)
 
 
 class DeterministicFitScorer:
@@ -140,6 +141,8 @@ class DeterministicFitScorer:
         job_title: str,
         job_reqs: JobRequirementsExtracted,
         resume_evidence: Optional[List[Dict[str, Any]]] = None,
+        job_metadata: Optional[Dict[str, Any]] = None,
+        weights: Optional[Dict[str, float]] = None,
     ) -> MatchBreakdown:
         """
         Calculate deterministic composite score (0.0 to 100.0).
@@ -319,14 +322,90 @@ class DeterministicFitScorer:
         else:
             preferred_skills_score = 80.0
 
+        # ── Transparent Extended Dimension Scores (Seniority, Location, Industry, Employment Type) ──
+        meta = job_metadata or {}
+        pref_level = str((candidate_preferences or {}).get("experience_level") or "").casefold()
+        title_low = job_title.casefold()
+        senior_markers = ("senior", "sr.", "staff", "principal", "lead", "architect", "director", "manager")
+        entry_markers = ("intern", "junior", "entry", "graduate", "fresher", "associate", "trainee")
+        if not pref_level:
+            seniority_score = 90.0
+        elif pref_level in ("entry", "intern", "junior"):
+            seniority_score = 25.0 if any(m in title_low for m in senior_markers) else (100.0 if any(m in title_low for m in entry_markers) else 85.0)
+        elif pref_level == "senior":
+            seniority_score = 100.0 if any(m in title_low for m in senior_markers) else 65.0
+        else:
+            seniority_score = 85.0
+
+        job_loc = str(meta.get("location") or "").casefold()
+        pref_locs = [str(x).casefold() for x in ((candidate_preferences or {}).get("target_locations") or []) if str(x).strip()]
+        pref_arr = str((candidate_preferences or {}).get("work_arrangement") or "any").casefold()
+        if not pref_locs and pref_arr in ("any", ""):
+            location_score = 90.0
+        elif pref_arr == "remote" and ("remote" in job_loc or meta.get("is_remote")):
+            location_score = 100.0
+        elif pref_locs and any(loc in job_loc or job_loc in loc for loc in pref_locs):
+            location_score = 100.0
+        elif pref_locs and job_loc:
+            location_score = 45.0
+        else:
+            location_score = 80.0
+
+        pref_industries = [str(x).casefold() for x in ((candidate_preferences or {}).get("industry_preferences") or []) if str(x).strip()]
+        job_industry_blob = f"{meta.get('industry', '')} {meta.get('company', '')} {job_title}".casefold()
+        if not pref_industries:
+            industry_score = 90.0
+        elif any(ind in job_industry_blob for ind in pref_industries):
+            industry_score = 100.0
+        else:
+            industry_score = 50.0
+
+        pref_types = [str(t).casefold() for t in ((candidate_preferences or {}).get("employment_types") or []) if str(t).strip()]
+        job_emp_type = str(meta.get("employment_type") or "").casefold()
+        if not pref_types or not job_emp_type:
+            employment_type_score = 90.0
+        elif job_emp_type in pref_types:
+            employment_type_score = 100.0
+        else:
+            employment_type_score = 20.0
+
+        extra_scores = {
+            "seniority": round(seniority_score, 2),
+            "location": round(location_score, 2),
+            "industry": round(industry_score, 2),
+            "employment_type": round(employment_type_score, 2),
+        }
+
         # ── Composite Overall Score (0–100) ───────────────────────────
-        overall = (
-            (required_skills_score * cls.WEIGHT_REQUIRED_SKILLS)
-            + (responsibilities_score * cls.WEIGHT_RESPONSIBILITIES)
-            + (target_role_score * cls.WEIGHT_TARGET_ROLE)
-            + (experience_edu_score * cls.WEIGHT_EXPERIENCE_EDU)
-            + (preferred_skills_score * cls.WEIGHT_PREFERRED_SKILLS)
-        )
+        custom_w = weights or (candidate_preferences or {}).get("scoring_weights")
+        if isinstance(custom_w, dict) and custom_w:
+            dim_scores = {
+                "required_skills": required_skills_score,
+                "responsibilities": responsibilities_score,
+                "target_role": target_role_score,
+                "experience_edu": experience_edu_score,
+                "preferred_skills": preferred_skills_score,
+                **extra_scores,
+            }
+            total_w = sum(max(0.0, float(custom_w.get(k, 0.0))) for k in dim_scores)
+            if total_w > 0:
+                overall = sum(dim_scores[k] * max(0.0, float(custom_w.get(k, 0.0))) for k in dim_scores) / total_w
+            else:
+                overall = (
+                    (required_skills_score * cls.WEIGHT_REQUIRED_SKILLS)
+                    + (responsibilities_score * cls.WEIGHT_RESPONSIBILITIES)
+                    + (target_role_score * cls.WEIGHT_TARGET_ROLE)
+                    + (experience_edu_score * cls.WEIGHT_EXPERIENCE_EDU)
+                    + (preferred_skills_score * cls.WEIGHT_PREFERRED_SKILLS)
+                )
+        else:
+            overall = (
+                (required_skills_score * cls.WEIGHT_REQUIRED_SKILLS)
+                + (responsibilities_score * cls.WEIGHT_RESPONSIBILITIES)
+                + (target_role_score * cls.WEIGHT_TARGET_ROLE)
+                + (experience_edu_score * cls.WEIGHT_EXPERIENCE_EDU)
+                + (preferred_skills_score * cls.WEIGHT_PREFERRED_SKILLS)
+            )
         overall_score = round(max(0.0, min(100.0, overall)), 2)
 
         # Generate evidence references from actual profile chunks
@@ -365,4 +444,5 @@ class DeterministicFitScorer:
             missing_requirements=missing_requirements,
             evidence_references=evidence_references,
             explanation=explanation,
+            extra_scores=extra_scores,
         )

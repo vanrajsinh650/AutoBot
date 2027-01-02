@@ -127,6 +127,27 @@ def resolve_job_country(location: str, explicit_country: str = "") -> Optional[s
     return None
 
 
+def resolve_country_from_title(title: str) -> Optional[str]:
+    """Extract explicit country marker from job title when location is generic 'Remote'."""
+    t = (title or "").strip()
+    if not t:
+        return None
+    # Match trailing/parenthetical country markers like 'Austin, US', 'London, UK', '(US)', '- Germany'
+    patterns = [
+        (r"(?:,\s*|-\s+|\()\b(us|usa|united states)\b(?:\)|\s*$)", "united states"),
+        (r"(?:,\s*|-\s+|\()\b(uk|united kingdom|great britain)\b(?:\)|\s*$)", "united kingdom"),
+        (r"(?:,\s*|-\s+|\()\b(canada|ca)\b(?:\)|\s*$)", "canada"),
+        (r"(?:,\s*|-\s+|\()\b(germany|deutschland)\b(?:\)|\s*$)", "germany"),
+        (r"(?:,\s*|-\s+|\()\b(australia|au)\b(?:\)|\s*$)", "australia"),
+        (r"(?:,\s*|-\s+|\()\b(france|fr)\b(?:\)|\s*$)", "france"),
+        (r"(?:,\s*|-\s+|\()\b(india)\b(?:\)|\s*$)", "india"),
+    ]
+    for pat, full in patterns:
+        if re.search(pat, t, re.IGNORECASE):
+            return full
+    return None
+
+
 class EligibilityEngine:
     """
     Evaluates candidate preferences against a job vacancy.
@@ -175,6 +196,8 @@ class EligibilityEngine:
         job_location = job.location.strip().lower()
         job_is_remote = job.is_remote or "remote" in job_location
         resolved_country = resolve_job_country(job.location, job.country)
+        if not resolved_country and (not job_location or job_location in ("remote", "anywhere", "worldwide")):
+            resolved_country = resolve_country_from_title(job.title)
 
         if not eligible_countries:
             # No country constraints specified

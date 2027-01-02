@@ -513,6 +513,9 @@
         navCount.textContent = data.grand_total;
       }
       $("#meta-portals").textContent = data.grand_total != null ? data.grand_total : jobs.length;
+      if ($("#eng-matching-jobs")) {
+        $("#eng-matching-jobs").textContent = String(data.grand_total != null ? data.grand_total : jobs.length);
+      }
 
       if (!jobs.length) {
         box.innerHTML =
@@ -927,7 +930,12 @@
       if ($("#eng-confirmed")) $("#eng-confirmed").textContent = confirmed + " / " + goal;
       if ($("#eng-in-progress")) $("#eng-in-progress").textContent = String(progress.pending ?? 0);
       if ($("#eng-needs-answers")) $("#eng-needs-answers").textContent = String((snap?.attention_items || []).length || progress.review || 0);
+      const blockedSkipped = (brk.employer_blocked ?? 0) + (brk.unsupported_form ?? 0) + (brk.verification_required ?? 0) + (snap?.report?.closed ?? 0) + (snap?.report?.duplicate_holds ?? 0);
+      if ($("#eng-blocked-skipped")) $("#eng-blocked-skipped").textContent = String(blockedSkipped);
       if ($("#eng-remaining-eligible")) $("#eng-remaining-eligible").textContent = snap?.report?.plan?.remaining != null ? String(snap.report.plan.remaining) : "—";
+      if ($("#eng-daily-limit") && document.activeElement !== $("#eng-daily-limit")) {
+        $("#eng-daily-limit").value = String(mode?.cap ?? limits?.cap ?? 150);
+      }
       if ($("#brk-confirmed")) $("#brk-confirmed").textContent = String(brk.confirmed ?? confirmed);
       if ($("#brk-auto")) $("#brk-auto").textContent = String(brk.automatically_submitted ?? 0);
       if ($("#brk-assisted")) $("#brk-assisted").textContent = String(brk.assisted_submitted ?? 0);
@@ -952,6 +960,13 @@
         $("#btn-engine-pause-toggle").textContent = paused ? "Resume" : "Pause";
         $("#btn-engine-pause-toggle").dataset.paused = paused ? "1" : "0";
       }
+      get("/api/candidate/preferences").then((pref) => {
+        const fitPct = Math.round(Number(pref?.min_fit_threshold ?? 60));
+        if ($("#eng-threshold-input") && document.activeElement !== $("#eng-threshold-input")) {
+          $("#eng-threshold-input").value = String(fitPct);
+        }
+        $$("#eng-threshold-presets .chip").forEach(c => c.classList.toggle("is-active", Number(c.dataset.val) === fitPct));
+      }).catch(() => {});
     } catch {}
   }
 
@@ -3811,6 +3826,51 @@
     });
     $("#btn-refresh-saved-answers")?.addEventListener("click", loadSavedAnswers);
     $("#btn-refresh-facts")?.addEventListener("click", loadProfileFacts);
+    $("#eng-threshold-presets")?.addEventListener("click", async (e) => {
+      const chip = e.target.closest(".chip");
+      if (!chip) return;
+      const pct = Number(chip.dataset.val);
+      if ($("#eng-threshold-input")) $("#eng-threshold-input").value = String(pct);
+      try {
+        await put("/api/candidate/preferences", {min_fit_threshold: pct});
+        setCutoff(pct / 100);
+        toast("Matching threshold updated to " + pct + "%.");
+        loadEngineSummary();
+        loadMissionFeatured();
+        loadCandidateStrip();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-eng-apply-threshold")?.addEventListener("click", async () => {
+      const pct = Number($("#eng-threshold-input")?.value);
+      if (!isFinite(pct) || pct < 0 || pct > 100) return toast("Enter a percentage between 0 and 100.", "warning");
+      try {
+        await put("/api/candidate/preferences", {min_fit_threshold: pct});
+        setCutoff(pct / 100);
+        toast("Matching threshold updated to " + pct + "%.");
+        loadEngineSummary();
+        loadMissionFeatured();
+        loadCandidateStrip();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-eng-apply-limit")?.addEventListener("click", async () => {
+      const limit = Number($("#eng-daily-limit")?.value);
+      if (!isFinite(limit) || limit < 0 || limit > 150) return toast("Daily limit must be between 0 and 150.", "warning");
+      try {
+        await post("/api/v1/applications/mode", {daily_limit: Math.round(limit)});
+        toast("Daily limit saved (" + Math.round(limit) + ").");
+        loadEngineSummary();
+        loadModeSettings();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#pref-threshold-presets")?.addEventListener("click", (e) => {
+      const chip = e.target.closest(".chip");
+      if (!chip) return;
+      if ($("#pref-min-fit")) $("#pref-min-fit").value = chip.dataset.val;
+      $$("#pref-threshold-presets .chip").forEach(c => c.classList.toggle("is-active", c === chip));
+    });
+    $("#btn-eng-edit-prefs")?.addEventListener("click", () => switchView("profile"));
+    $("#btn-eng-view-history")?.addEventListener("click", () => switchView("applications"));
+    $("#btn-eng-saved-answers")?.addEventListener("click", () => switchView("settings"));
 
     // Only the top dialog owns keyboard focus and Escape (proof can overlay details).
     document.addEventListener("keydown", (e) => {

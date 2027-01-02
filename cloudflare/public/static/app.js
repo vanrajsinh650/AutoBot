@@ -513,6 +513,9 @@
         navCount.textContent = data.grand_total;
       }
       $("#meta-portals").textContent = data.grand_total != null ? data.grand_total : jobs.length;
+      if ($("#eng-matching-jobs")) {
+        $("#eng-matching-jobs").textContent = String(data.grand_total != null ? data.grand_total : jobs.length);
+      }
 
       if (!jobs.length) {
         box.innerHTML =
@@ -919,6 +922,7 @@
       const snap = mode?.reviewed_apply ? await get("/api/v1/applications/reviewed") : null;
       const progress = snap?.progress || {};
       const limits = snap?.limits || {};
+      const brk = snap?.report?.breakdown || {};
       const confirmed = progress.verified ?? 0;
       const goal = limits.goal ?? progress.goal ?? mode?.goal ?? 150;
       const modeName = (mode?.application_mode || "manual") === "automatic" ? "Automatic" : "Manual review";
@@ -926,7 +930,20 @@
       if ($("#eng-confirmed")) $("#eng-confirmed").textContent = confirmed + " / " + goal;
       if ($("#eng-in-progress")) $("#eng-in-progress").textContent = String(progress.pending ?? 0);
       if ($("#eng-needs-answers")) $("#eng-needs-answers").textContent = String((snap?.attention_items || []).length || progress.review || 0);
+      const blockedSkipped = (brk.employer_blocked ?? 0) + (brk.unsupported_form ?? 0) + (brk.verification_required ?? 0) + (snap?.report?.closed ?? 0) + (snap?.report?.duplicate_holds ?? 0);
+      if ($("#eng-blocked-skipped")) $("#eng-blocked-skipped").textContent = String(blockedSkipped);
       if ($("#eng-remaining-eligible")) $("#eng-remaining-eligible").textContent = snap?.report?.plan?.remaining != null ? String(snap.report.plan.remaining) : "—";
+      if ($("#eng-daily-limit") && document.activeElement !== $("#eng-daily-limit")) {
+        $("#eng-daily-limit").value = String(mode?.cap ?? limits?.cap ?? 150);
+      }
+      if ($("#brk-confirmed")) $("#brk-confirmed").textContent = String(brk.confirmed ?? confirmed);
+      if ($("#brk-auto")) $("#brk-auto").textContent = String(brk.automatically_submitted ?? 0);
+      if ($("#brk-assisted")) $("#brk-assisted").textContent = String(brk.assisted_submitted ?? 0);
+      if ($("#brk-verify")) $("#brk-verify").textContent = String(brk.verification_required ?? 0);
+      if ($("#brk-missing")) $("#brk-missing").textContent = String(brk.missing_candidate_info ?? 0);
+      if ($("#brk-blocked")) $("#brk-blocked").textContent = String(brk.employer_blocked ?? 0);
+      if ($("#brk-unsupported")) $("#brk-unsupported").textContent = String(brk.unsupported_form ?? 0);
+      if ($("#brk-uncertain")) $("#brk-uncertain").textContent = String(brk.uncertain ?? progress.uncertain ?? 0);
       if ($("#engine-mode-summary")) {
         const disconnected = mode?.execution_backend_connected === false;
         $("#engine-mode-summary").textContent = disconnected
@@ -943,6 +960,13 @@
         $("#btn-engine-pause-toggle").textContent = paused ? "Resume" : "Pause";
         $("#btn-engine-pause-toggle").dataset.paused = paused ? "1" : "0";
       }
+      get("/api/candidate/preferences").then((pref) => {
+        const fitPct = Math.round(Number(pref?.min_fit_threshold ?? 60));
+        if ($("#eng-threshold-input") && document.activeElement !== $("#eng-threshold-input")) {
+          $("#eng-threshold-input").value = String(fitPct);
+        }
+        $$("#eng-threshold-presets .chip").forEach(c => c.classList.toggle("is-active", Number(c.dataset.val) === fitPct));
+      }).catch(() => {});
     } catch {}
   }
 
@@ -1121,9 +1145,25 @@
       if (token) row.dataset.review = token;
       const title = (task.title || "Application") + " · " + (task.company || "");
       const summary = document.createElement("summary");
-      summary.textContent = title + " — " + (task.state === "review" ? "Review answers" :
-        task.state === "waiting_email_code" ? "Verify your Greenhouse application" :
-        task.state === "waiting_email" ? "Verify your email in the employer window" : task.state);
+      const manualTag = {
+        captcha: "Verification required",
+        email_verification: "Verification required",
+        login: "Verification required",
+        login_or_challenge: "Verification required",
+        employer_blocked: "Employer blocked",
+        rate_limited: "Employer blocked (rate limited)",
+        unsupported_form: "Unsupported form",
+        unsupported_widget: "Unsupported form",
+        policy_restriction: "Unsupported form",
+        validation_error: "Validation error",
+        closed: "Vacancy closed",
+      }[task.reason || ""] || "Manual intervention";
+      summary.textContent = title + " — " + (task.state === "review" ? "Missing candidate information / Review" :
+        task.state === "waiting_email_code" ? "Verification required (8-char code)" :
+        task.state === "waiting_email" ? "Verification required (email)" :
+        task.state === "submitted" ? "Confirmed" :
+        task.state === "uncertain" ? "Uncertain (locked)" :
+        task.state === "manual" ? manualTag : task.state);
       if (["waiting_email", "waiting_email_code"].includes(task.state)) row.open = true;
       summary.addEventListener("keydown", event => {
         if (!["ArrowDown","ArrowUp"].includes(event.key)) return;
@@ -2537,7 +2577,7 @@
               (liUrl ? ' <a href="' + escapeHtml(liUrl) + '" target="_blank" rel="noopener noreferrer" title="View on LinkedIn">LI</a>' : "") + "</td>" +
             '<td class="cell-company">' + escapeHtml(job.company || "Unknown") + "</td>" +
             "<td>" + escapeHtml(job.location || "Location not specified") + "</td>" +
-            "<td>" + escapeHtml(job.apply_type || "—") + "</td>" +
+            "<td>" + escapeHtml(job.apply_type === "assisted" ? "Assisted (Extension)" : job.apply_type === "automatic" ? "Automatic" : (job.apply_type || "—")) + "</td>" +
             '<td><span class="match-pill ' + tier + '">' + score + "%</span></td>" +
             "<td>" + statusBadgeFor(job.status) +
               (job.proof_screenshot ? ' <button class="btn btn-ghost btn-xs btn-view-proof" data-shot="' + escapeHtml(job.proof_screenshot) + '" data-id="' + escapeHtml(job.id) + '" data-stable-id="' + escapeHtml(jobId) + '" data-title="' + escapeHtml(job.job_title || "") + '" data-company="' + escapeHtml(job.company || "") + '" data-reason="' + escapeHtml(job.failure_reason || "") + '">Proof</button>' : "") +
@@ -3786,6 +3826,51 @@
     });
     $("#btn-refresh-saved-answers")?.addEventListener("click", loadSavedAnswers);
     $("#btn-refresh-facts")?.addEventListener("click", loadProfileFacts);
+    $("#eng-threshold-presets")?.addEventListener("click", async (e) => {
+      const chip = e.target.closest(".chip");
+      if (!chip) return;
+      const pct = Number(chip.dataset.val);
+      if ($("#eng-threshold-input")) $("#eng-threshold-input").value = String(pct);
+      try {
+        await put("/api/candidate/preferences", {min_fit_threshold: pct});
+        setCutoff(pct / 100);
+        toast("Matching threshold updated to " + pct + "%.");
+        loadEngineSummary();
+        loadMissionFeatured();
+        loadCandidateStrip();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-eng-apply-threshold")?.addEventListener("click", async () => {
+      const pct = Number($("#eng-threshold-input")?.value);
+      if (!isFinite(pct) || pct < 0 || pct > 100) return toast("Enter a percentage between 0 and 100.", "warning");
+      try {
+        await put("/api/candidate/preferences", {min_fit_threshold: pct});
+        setCutoff(pct / 100);
+        toast("Matching threshold updated to " + pct + "%.");
+        loadEngineSummary();
+        loadMissionFeatured();
+        loadCandidateStrip();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#btn-eng-apply-limit")?.addEventListener("click", async () => {
+      const limit = Number($("#eng-daily-limit")?.value);
+      if (!isFinite(limit) || limit < 0 || limit > 150) return toast("Daily limit must be between 0 and 150.", "warning");
+      try {
+        await post("/api/v1/applications/mode", {daily_limit: Math.round(limit)});
+        toast("Daily limit saved (" + Math.round(limit) + ").");
+        loadEngineSummary();
+        loadModeSettings();
+      } catch (err) { toast(friendlyError(err), "error"); }
+    });
+    $("#pref-threshold-presets")?.addEventListener("click", (e) => {
+      const chip = e.target.closest(".chip");
+      if (!chip) return;
+      if ($("#pref-min-fit")) $("#pref-min-fit").value = chip.dataset.val;
+      $$("#pref-threshold-presets .chip").forEach(c => c.classList.toggle("is-active", c === chip));
+    });
+    $("#btn-eng-edit-prefs")?.addEventListener("click", () => switchView("profile"));
+    $("#btn-eng-view-history")?.addEventListener("click", () => switchView("applications"));
+    $("#btn-eng-saved-answers")?.addEventListener("click", () => switchView("settings"));
 
     // Only the top dialog owns keyboard focus and Escape (proof can overlay details).
     document.addEventListener("keydown", (e) => {

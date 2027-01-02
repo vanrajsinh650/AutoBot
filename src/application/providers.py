@@ -11,6 +11,7 @@ class Adapter:
     confirmation: str = ""
     suffix: str = ""
     exact_form_verified: bool = False
+    form_inspection_supported: bool = False
     form_filling_supported: bool = False
     submission_supported: bool = False
     employer_receipt_verified: bool = False
@@ -28,9 +29,18 @@ class Adapter:
             "smartrecruiters",
             "workable",
         ):
-            tenant = parts[0]
-            posting = parts[2] if self.name in ("greenhouse", "workable") else parts[1]
-            if self.name == "smartrecruiters":
+            tenant = parts[0] if parts else ""
+            if self.name in ("greenhouse", "workable"):
+                posting = parts[2] if len(parts) >= 3 else (parts[-1] if parts else "")
+            elif self.name == "smartrecruiters" and parts and parts[0] == "oneclick-ui":
+                tenant = parts[2] if len(parts) >= 3 else ""
+                posting = parts[4] if len(parts) >= 5 else ""
+                job_id = str(job.get("ats_job_id") or "")
+                tenant_ok = not job.get("ats_tenant") or tenant.casefold() == job["ats_tenant"].casefold()
+                return tenant_ok and (not job_id or len(posting) >= 8)
+            else:
+                posting = parts[1] if len(parts) >= 2 else ""
+            if self.name == "smartrecruiters" and posting:
                 posting = posting.split("-")[0]
         elif self.name == "pinpoint":
             tenant = (u.hostname or "").split(".")[0]
@@ -45,12 +55,13 @@ class Adapter:
         elif self.name == "workday":
             tenant = (u.hostname or "").split(".")[0]
             posting = parts[-1] if parts else ""
-        elif self.name == "generic":
+        elif self.name in ("generic", "custom_website", "custom_site"):
             tenant = u.hostname or ""
             posting = parts[-1] if parts else ""
+            return u.scheme == "https" and bool(u.netloc)
         else:
             tenant = (u.hostname or "").split(".")[0]
-            posting = parts[1] if self.name in ("jazzhr", "recruitee") else parts[-1]
+            posting = parts[1] if self.name in ("jazzhr", "recruitee") and len(parts) >= 2 else (parts[-1] if parts else "")
             if self.name in ("teamtailor", "breezy"):
                 posting = posting.split("-", 1)[0]
         return (
@@ -112,6 +123,7 @@ ADAPTERS = {
             "greenhouse",
             r"thank you for applying!?|your application has been received[.!]?",
             exact_form_verified=True,
+            form_inspection_supported=True,
             form_filling_supported=True,
             submission_supported=True,
             employer_receipt_verified=True,
@@ -121,6 +133,7 @@ ADAPTERS = {
             r"application submitted!?|thanks for applying!?",
             "/apply",
             exact_form_verified=True,
+            form_inspection_supported=True,
             form_filling_supported=True,
             submission_supported=True,
             employer_receipt_verified=True,
@@ -130,6 +143,7 @@ ADAPTERS = {
             r"application submitted!?|thank you for applying!?",
             "/application",
             exact_form_verified=True,
+            form_inspection_supported=True,
             form_filling_supported=True,
             submission_supported=True,
             employer_receipt_verified=True,
@@ -138,6 +152,7 @@ ADAPTERS = {
             "smartrecruiters",
             r"thank you for your application!?|your application has been sent[.!]?",
             exact_form_verified=True,
+            form_inspection_supported=True,
             form_filling_supported=True,
             submission_supported=True,
             employer_receipt_verified=True,
@@ -146,6 +161,7 @@ ADAPTERS = {
             "personio",
             r"thank you for your application!?|your application has been submitted[.!]?",
             exact_form_verified=True,
+            form_inspection_supported=True,
             form_filling_supported=True,
             submission_supported=True,
             employer_receipt_verified=True,
@@ -155,12 +171,13 @@ ADAPTERS = {
             r"thank you for applying!?|your application (?:has been )?(?:received|submitted)[.!]?|application (?:successfully )?submitted[.!]?",
             "/applications/new",
             exact_form_verified=True,
+            form_inspection_supported=True,
             form_filling_supported=True,
             submission_supported=True,
             employer_receipt_verified=True,
         ),
         *(
-            Adapter(n)
+            Adapter(n, form_inspection_supported=True, form_filling_supported=True)
             for n in (
                 "workable",
                 "teamtailor",
@@ -168,10 +185,24 @@ ADAPTERS = {
                 "bamboohr",
                 "jazzhr",
                 "recruitee",
-                "workday",
-                "rippling",
+                "freshteam",
+                "zoho_recruit",
+                "custom_website",
                 "custom_site",
                 "generic",
+            )
+        ),
+        *(
+            Adapter(n)
+            for n in (
+                "workday",
+                "rippling",
+                "oracle_recruiting",
+                "sap_successfactors",
+                "taleo",
+                "adp_recruiting",
+                "ukg",
+                "dayforce",
             )
         ),
     )
@@ -184,11 +215,19 @@ def capability_matrix() -> list[dict[str, object]]:
     for name, adapter in ADAPTERS.items():
         if name == "generic":
             continue
-        tier = "full_verified" if adapter.submission_supported and adapter.employer_receipt_verified else "discovery_only"
+        if adapter.submission_supported and adapter.employer_receipt_verified:
+            tier = "full_verified"
+        elif adapter.form_filling_supported and adapter.form_inspection_supported:
+            tier = "autofill_and_inspect"
+        elif adapter.form_inspection_supported:
+            tier = "form_inspection"
+        else:
+            tier = "discovery_only"
         rows.append(
             {
                 "provider": name,
                 "discovery_supported": True,
+                "form_inspection_supported": adapter.form_inspection_supported,
                 "exact_form_verified": adapter.exact_form_verified,
                 "form_filling_supported": adapter.form_filling_supported,
                 "submission_supported": adapter.submission_supported,

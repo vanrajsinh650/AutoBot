@@ -509,16 +509,25 @@ def queue_action(uid, body, *, claim_inspection=False):
                 (json.dumps(answers), old["id"]),
             )
         if remember:
-            updated = conn.execute(
-                """UPDATE job_preferences SET screening_answers =
-                json_patch(coalesce(screening_answers,'{}'),?),updated_at=datetime('now')
-                WHERE user_id=?""",
-                (json.dumps(remember), uid),
-            )
-            if updated.rowcount != 1:
+            pref_row = conn.execute(
+                "SELECT screening_answers FROM job_preferences WHERE user_id=?",
+                (uid,),
+            ).fetchone()
+            if not pref_row:
                 raise ValueError(
                     "Save your profile preferences before remembering answers."
                 )
+            try:
+                existing_answers = json.loads(pref_row["screening_answers"] or "{}")
+            except (ValueError, TypeError):
+                existing_answers = {}
+            if not isinstance(existing_answers, dict):
+                existing_answers = {}
+            existing_answers.update(remember)
+            conn.execute(
+                "UPDATE job_preferences SET screening_answers=?, updated_at=datetime('now') WHERE user_id=?",
+                (json.dumps(existing_answers), uid),
+            )
 
         for old, answers in approvals:
             job = validate_current(conn, old)

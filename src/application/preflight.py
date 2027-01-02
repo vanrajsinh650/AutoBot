@@ -102,7 +102,12 @@ def preflight(job, fields, answers):
             or (f["required"] and not value.strip())
         ):
             raise ValueError(error + " requires a valid answer.")
-        if (kind == "checkbox" and f["required"] and value != "Yes") or (
+        if (
+            kind == "checkbox"
+            and f["required"]
+            and not f.get("ashby_yesno")
+            and value != "Yes"
+        ) or (
             value and f.get("options") and value not in f["options"]
         ):
             raise ValueError(error + " requires an exact reviewed option.")

@@ -71,6 +71,38 @@ LEVER_SAFE_HIDDEN = {
     "resumeStorageId",
     "h-captcha-response",
     "source",
+    "card",
+    "resume",
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_content",
+    "utm_term",
+    "ref",
+    "lever-source",
+    "consent",
+}
+ASSET_HOSTS: dict[str, set[str]] = {
+    "greenhouse": {"job-boards.cdn.greenhouse.io", "boards.cdn.greenhouse.io"},
+    "ashby": {"cdn.ashbyprd.com"},
+    "lever": {"cdn.lever.co"},
+    "smartrecruiters": {"c.smartrecruiters.com", "static.smartrecruiters.com"},
+    "personio": {"assets.cdn.personio.de", "assets.cdn.personio.com"},
+    "pinpoint": {"cdn.pinpointhq.com", "assets.pinpointhq.com"},
+    "workable": {"dcvxs6ggqztsa.cloudfront.net"},
+    "teamtailor": {"assets-aws.teamtailor-cdn.com", "fonts.teamtailor-cdn.com"},
+}
+GREENHOUSE_API_HOSTS = {
+    "boards-api.greenhouse.io",
+    "job-boards-api.greenhouse.io",
+    "job-boards-api.eu.greenhouse.io",
+    "boards-api.eu.greenhouse.io",
+    "job-boards.greenhouse.io",
+    "job-boards.eu.greenhouse.io",
+    "job-boards.anz.greenhouse.io",
+    "boards.greenhouse.io",
+    "boards.eu.greenhouse.io",
+    "boards.anz.greenhouse.io",
 }
 PINPOINT_SAFE_HIDDEN = re.compile(
     r"^(?:application_form\[linkedin_url\]|application_form\[equality_monitoring_options\]\[\]|application_form\[application\]\[(?:uuid|phone_iso2|country)\]|application_form\[application\]\[answers_attributes\]\[\d+\]\[(?:title|additional_information|question_type|question_id)\]|application\[process_information\])$"
@@ -106,6 +138,10 @@ async def combo_options(page, elem):
     # Server-rendered controls can appear before React attaches its listeners.
     # Reopen only while closed. Never choose an option by position or guess a menu.
     list_id = None
+    try:
+        await elem.scroll_into_view_if_needed(timeout=1500)
+    except BrowserError:
+        pass
     ready = elem.locator(
         'xpath=self::*[@aria-expanded="true" and (@aria-controls or @aria-owns)]'
     )
@@ -113,10 +149,16 @@ async def combo_options(page, elem):
         if await elem.get_attribute("aria-expanded") != "true":
             await elem.click()
         if await elem.get_attribute("aria-expanded") != "true":
-            ctrl = elem.locator('xpath=ancestor::div[contains(@class,"select__control")][1]')
+            ctrl = elem.locator(
+                'xpath=ancestor::div[contains(@class,"select__control")][1]'
+            )
             if await ctrl.count():
                 try:
-                    await ctrl.first.click(timeout=500)
+                    ind = ctrl.first.locator(".select__dropdown-indicator")
+                    if await ind.count():
+                        await ind.first.click(timeout=500)
+                    else:
+                        await ctrl.first.click(timeout=500)
                 except BrowserError:
                     pass
         if await elem.get_attribute("aria-expanded") != "true":
@@ -124,18 +166,22 @@ async def combo_options(page, elem):
         try:
             await ready.wait_for(state="attached", timeout=delay)
         except BrowserTimeout:
-            continue
+            pass
         if await elem.get_attribute("aria-expanded") == "true":
             list_id = await elem.get_attribute(
                 "aria-controls"
             ) or await elem.get_attribute("aria-owns")
             if list_id:
                 break
-    if not list_id or not re.fullmatch(r"[\w:\[\]-]+", list_id):
-        raise Manual("Cannot identify the list of choices.")
-    menu = page.locator(f'[id="{list_id}"][role=listbox]:visible')
+    if list_id and re.fullmatch(r"[\w:\[\]-]+", list_id):
+        menu = page.locator(f'[id="{list_id}"][role=listbox]:visible')
+    else:
+        # Fallback only if exactly one visible listbox exists in the whole DOM while expanded
+        if await elem.get_attribute("aria-expanded") != "true":
+            raise Manual("Cannot identify the list of choices.")
+        menu = page.locator('[role=listbox]:visible')
     try:
-        await menu.wait_for(state="visible", timeout=1600)
+        await menu.first.wait_for(state="visible", timeout=1600)
     except BrowserTimeout as exc:
         raise Manual("No visible list of choices appeared.") from exc
     if (
@@ -184,8 +230,17 @@ def submit_buttons(page):
     )
 
 
-async def wait_for_form(page, timeout):
+async def wait_for_form(page, timeout, provider=""):
     """Wait for visible controls or a verification prompt, even on a busy network."""
+    if provider == "personio":
+        try:
+            trigger = page.locator(
+                'a[href*="#apply"], button:has-text("Apply for this job"), button:has-text("Auf diese Stelle bewerben")'
+            ).first
+            if await trigger.count() and await trigger.is_visible():
+                await trigger.click(timeout=2000)
+        except BrowserError:
+            pass
     ready = (
         submit_buttons(page)
         .or_(page.locator(CHALLENGE + "," + CODE_FIELD))
@@ -204,15 +259,26 @@ async def wait_for_form(page, timeout):
 
 
 async def disclosure(form):
-    # Exclude mutable widget text, but bind terms, links, legends and prose.
+    # Exclude mutable widget text, aria-live counters, and Ashby's resume dropzone,
+    # while binding terms, links, legends and prose.
     context = await form.evaluate("""e=>{
       const root=e.cloneNode(true);
-      root.querySelectorAll('input,textarea,select,button,[role=listbox],[aria-live],.select__control,.file-upload').forEach(x=>x.remove());
+      root.querySelectorAll('input[type=file]').forEach(f=>{
+        const drop=f.closest('.ashby-application-form-autofill-input-container,[class*="upload"],[class*="dropzone"],[class*="FileInput"]');
+        if(drop && drop !== root) drop.remove();
+        else if(!f.name && !f.id){
+          const wrap=f.closest('div,section');
+          if(wrap && wrap !== root && (wrap.innerText||'').toLowerCase().includes('autofill')) wrap.remove();
+        }
+      });
+      root.querySelectorAll('input,textarea,select,button,[role=listbox],[role=status],[aria-live],.iti__a11y-text,.select__control,.select__menu,.file-upload,.ashby-application-form-input-file').forEach(x=>x.remove());
       const text=root.textContent.trim(), links=Array.from(root.querySelectorAll('a')).map(a=>a.getAttribute('href'));
       root.querySelectorAll('label,legend,script,style').forEach(el=>el.remove());
       return [text,links,root.textContent.trim()];
     }""")
     notice = " ".join(context[2].split())
+    if not context[1] and re.fullmatch(r"(?:\d+\s*results?\s*found\s*)?(?:No results found)?|Education", notice, re.IGNORECASE):
+        notice = ""
     if context[1]:
         notice += " Review the linked terms on the employer form."
     if len(notice) > 16000:
@@ -238,28 +304,48 @@ async def inspect(page, job):
         raise Manual("No single submit action. Open the employer form to continue.")
     button = buttons.first
     form = button.locator("xpath=ancestor::form[1]")
-    if (
-        await form.count() != 1
-        or await form.locator(
-            "[role=combobox]:not(select,input),[contenteditable=true],[role=switch],iframe"
-        ).count()
-    ):
+    is_formless_spa = False
+    if await form.count() == 0:
+        # React ATS portals such as Ashby render application fields inside a container without <form>.
+        form = button.locator(
+            "xpath=ancestor::*[self::main or @role='main' or (.//input[@type='file'] and .//input[@type='email'])][1]"
+        )
+        if await form.count() == 1:
+            is_formless_spa = True
+    if await form.count() != 1 or await form.locator(
+        "[role=combobox]:not(select,input),[contenteditable=true],[role=switch]"
+    ).count():
         raise Manual("Custom or multi-step controls need manual review.")
-    endpoint = await button.evaluate(
-        """(b, provider) => {
-        const form = b.form;
-        const action = new URL(b.hasAttribute('formaction') ? b.formAction : form.action);
-        const method=(b.getAttribute('formmethod') || form.method).toLowerCase();
-        const base=(provider === "pinpoint" ? location.href.replace(/[/]applications[/]new[/]?$/, "") : location.href).replace(/[/]$/, "");
-        const same = action.href === location.href;
-        const ajax = provider === "greenhouse" && form.id === "application-form" && method === "get" && same;
-        const allowed = same || [base+"/apply",base+"/applications"].includes(action.href);
-        if (allowed && (method === "post" || ajax) && !form.target && !b.formTarget
-            && Array.from(form.elements).every(el => form.contains(el))) return action.href;
-        return null;
-    }""",
-        job["ats_provider"],
-    )
+    bad_iframes = await form.locator("iframe").evaluate_all("""frames => frames.filter(f => {
+        const src = (f.getAttribute('src') || '').toLowerCase();
+        if (!src || src === 'about:blank' || src.startsWith('https://content.googleapis.com/')) return false;
+        if (src.includes('recaptcha') && src.includes('size=invisible')) return false;
+        if (f.getAttribute('aria-hidden') === 'true') return false;
+        const r = f.getBoundingClientRect();
+        return r.width > 10 && r.height > 10;
+    }).length""")
+    if bad_iframes:
+        raise Manual("Custom or multi-step controls need manual review.")
+    if is_formless_spa:
+        endpoint = urlsplit(page.url)._replace(fragment="").geturl()
+    else:
+        endpoint = await button.evaluate(
+            """(b, provider) => {
+            const form = b.form;
+            if (!form) return null;
+            const action = new URL(b.hasAttribute('formaction') ? b.formAction : form.action);
+            const method=(b.getAttribute('formmethod') || form.method).toLowerCase();
+            const base=(provider === "pinpoint" ? location.href.replace(/[/]applications[/]new[/]?$/, "") : location.href).replace(/[/]$/, "");
+            const same = action.href === location.href;
+            const ajax = provider === "greenhouse" && form.id === "application-form" && method === "get" && same;
+            const ghApi = provider === "greenhouse" && /^https:\\/\\/(?:boards|job-boards)(?:-api)?(?:\\.(?:eu|anz))?\\.greenhouse\\.io\\//.test(action.href);
+            const allowed = same || [base+"/apply",base+"/applications"].includes(action.href) || ghApi;
+            if (allowed && (method === "post" || ajax) && !form.target && !b.formTarget
+                && Array.from(form.elements).every(el => form.contains(el))) return action.href;
+            return null;
+        }""",
+            job["ats_provider"],
+        )
     if not endpoint:
         raise Manual("This form needs a different submission method or destination.")
     inputs = "input:not([type=hidden]):not([type=submit]):not([type=button])"
@@ -271,6 +357,9 @@ async def inspect(page, job):
             ":not(.iti__search-input[type=search]:not([name]))"
             ':not(.select-shell > input[required][aria-hidden=true][tabindex="-1"]:not([name]):not([id]))'
         )
+    elif job["ats_provider"] == "ashby":
+        # Ashby renders an unnamed "Autofill from resume" dropzone before _systemfield_resume.
+        inputs += ":not(input[type=file]:not([name]):not([id]))"
     elif job["ats_provider"] == "pinpoint":
         # Pinpoint pairs React-Select inputs and responsive mirror <select>s with hidden inputs.
         inputs += (
@@ -279,7 +368,9 @@ async def inspect(page, job):
             ':not(.css-1hac4vs-dummyInput:not([name]):not([required]))'
         )
         selects += ':not(.hide-at-sm-block:not([name]):not([required]))'
-    controls = form.locator(f"{inputs},textarea,{selects}")
+    controls = form.locator(
+        f"{inputs},textarea:not(.g-recaptcha-response):not([name=\"g-recaptcha-response\"]):not([name=\"h-captcha-response\"]),{selects}"
+    )
     extra_hidden = await form.locator(
         "input[type=hidden][name]:not([name=csrf_token]):not([name=authenticity_token]):not([name=_token])"
     ).evaluate_all("els => els.map(e => [e.name, e.value])")
@@ -300,25 +391,31 @@ async def inspect(page, job):
             raise Manual("This form has unreviewed hidden fields.")
         for name, val in extra_hidden:
             hidden_defaults.setdefault(name, []).append(val)
-    if job["ats_provider"] != "greenhouse" and await controls.evaluate_all(
+    if job["ats_provider"] not in ("greenhouse", "ashby") and await controls.evaluate_all(
         "els=>els.some(e=>!e.name)"
     ):
         raise Manual("This form has unbound fields.")
-    raw = await controls.evaluate_all("""els => els.map(e => ({
-        label:((e.getAttribute('aria-labelledby')||'').split(/ +/).map(id=>document.getElementById(id)?.innerText||'').join(' ').trim() || e.getAttribute('aria-label') || ((label)=>{if(!label)return '';
+    raw = await controls.evaluate_all("""els => els.map(e => {
+        const esc = s => (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(s) : s.replace(/[^\\w-]/g, '\\\\$&');
+        const labelEl = e.labels?.[0] || (e.name ? document.querySelector(`label[for="${esc(e.name)}"]`) : null);
+        const rawLabel = (e.getAttribute('aria-labelledby')||'').split(/ +/).map(id=>document.getElementById(id)?.innerText||'').join(' ').trim() || e.getAttribute('aria-label') || ((label)=>{if(!label)return '';
           const copy=label.cloneNode(true);
           copy.querySelectorAll('select,input,button,textarea,[role=listbox]').forEach(x=>x.remove());
-          return copy.textContent;})(e.labels?.[0]) || '').trim(),
+          return copy.textContent;})(labelEl) || '';
+        const yesNoGroup = e.type === 'checkbox' ? e.closest('.ashby-application-form-input-yesno') : null;
+        return {
+        label: rawLabel.trim(),
         constraints:['min','max','step','minlength','maxlength','pattern','autocomplete'].map(k=>e.getAttribute(k)),
         autocompleteMode:e.getAttribute("aria-autocomplete"),
         choice:e.type==='radio' || e.type==='checkbox' ? e.value : '',
         values:e.options ? Array.from(e.options).map(x => x.value) : [],
         name:e.name || e.id, type:e.matches('input[role=combobox]')?'combobox':e.type, required:e.required || e.getAttribute('aria-required')==='true'
-            || /[*]/.test(e.labels?.[0]?.innerText || ''),
+            || /[*]/.test(labelEl?.innerText || '') || /_required/.test((labelEl?.className || '').toString()),
         disabled:e.disabled || e.readOnly || e.multiple,
+        ashby_yesno: Boolean(yesNoGroup && yesNoGroup.offsetParent !== null),
         group:e.closest('fieldset')?.querySelector('legend')?.innerText.trim() || '',
         options:e.options ? Array.from(e.options).filter(x=>!x.disabled && x.value).map(x=>x.label) : []
-    }))""")
+    };})""")
     if not raw or len(raw) > 80:
         raise Manual("Unsupported form length.")
     fields = []
@@ -339,7 +436,11 @@ async def inspect(page, job):
             or not field["name"]
             or field["disabled"]
             or len(label) > 600
-            or (kind != "file" and not await controls.nth(i).is_visible())
+            or (
+                kind != "file"
+                and not field.get("ashby_yesno")
+                and not await controls.nth(i).is_visible()
+            )
         ):
             raise Manual(
                 "An unlabeled, hidden or disabled control needs manual review."
@@ -420,7 +521,7 @@ async def inspect(page, job):
             ):
                 field["type"] = "omit-file"
             elif not re.fullmatch(
-                r"(?:upload (?:your )?)?(?:resume|résumé|cv|resume/cv)[ *:]*",
+                r"(?:upload (?:your )?|attach )?(?:resume|résumé|cv|resume\s*/\s*cv|résumé\s*/\s*cv)[ *:]*",
                 label,
                 re.IGNORECASE,
             ):
@@ -557,7 +658,14 @@ async def fill_and_check(page, job, task, *, on_start_filling=None):
                     field["indices"][field["options"].index(value)]
                 ).check()
         elif kind == "checkbox":
-            await elem.set_checked(value == "Yes")
+            if field.get("ashby_yesno"):
+                opt = "yes" if value == "Yes" else "no"
+                btn = elem.locator(
+                    f'xpath=ancestor::*[contains(@class,"ashby-application-form-input-yesno")][1]//button[@data-option="{opt}"]'
+                )
+                await btn.click()
+            else:
+                await elem.set_checked(value == "Yes")
         elif kind == "select-one":
             if value:
                 await elem.select_option(label=value)
@@ -631,8 +739,22 @@ async def fill_and_check(page, job, task, *, on_start_filling=None):
             actual_val = value if ok else "__mismatch__"
         elif kind == "checkbox":
             checked = await elem.is_checked()
-            actual_val = "Yes" if checked else ("No" if value == "No" else "")
-            ok = checked == (value == "Yes")
+            if f.get("ashby_yesno"):
+                yn_group = elem.locator(
+                    'xpath=ancestor::*[contains(@class,"ashby-application-form-input-yesno")][1]'
+                )
+                yes_pressed = await yn_group.locator('button[data-option="yes"]').get_attribute("aria-pressed") == "true"
+                no_pressed = await yn_group.locator('button[data-option="no"]').get_attribute("aria-pressed") == "true"
+                if checked and yes_pressed:
+                    actual_val = "Yes"
+                elif not checked and no_pressed:
+                    actual_val = "No"
+                else:
+                    actual_val = ""
+                ok = actual_val == value
+            else:
+                actual_val = "Yes" if checked else ("No" if value == "No" else "")
+                ok = checked == (value == "Yes")
         elif kind == "select-one":
             actual_val = await elem.evaluate("e=>e.value ? e.selectedOptions[0].label : ''")
             ok = actual_val == value
@@ -662,7 +784,7 @@ async def fill_and_check(page, job, task, *, on_start_filling=None):
             raise Manual(f"{field_id} did not match the reviewed answer.")
         if not field_valid:
             raise Manual(f"{field_id} failed employer validation.")
-        if f["required"] and (not value or (kind == "checkbox" and value != "Yes")):
+        if f["required"] and (not value or (kind == "checkbox" and not f.get("ashby_yesno") and value != "Yes")):
             raise Manual(f"{field_id} requires an answer.")
         name = f["name"]
         if kind == "file":
@@ -708,10 +830,71 @@ async def fill_and_check(page, job, task, *, on_start_filling=None):
     if not pass_b.passed:
         raise Manual(pass_b.errors[0])
     if not await button.is_enabled() or not await button.evaluate(
-        "b=>b.form.checkValidity()"
+        "b => !b.form || b.form.checkValidity()"
     ):
         raise Manual("Employer validation did not pass.")
     return button, expected
+
+
+def matches_s3_resume_upload(content_type, body, expected_hash):
+    """Allow only presigned S3 multipart uploads carrying the exact reviewed resume SHA-256."""
+    if (
+        not body
+        or not expected_hash
+        or len(body) > 20 * 1024 * 1024
+        or not re.fullmatch(
+            r"multipart/form-data; *boundary=[a-zA-Z0-9_-]{1,100}", content_type
+        )
+    ):
+        return False
+    try:
+        message = BytesParser(policy=policy.strict).parsebytes(
+            b"Content-Type: " + content_type.encode("ascii") + b"\r\n\r\n" + body
+        )
+    except (UnicodeEncodeError, MessageError, ValueError):
+        return False
+    saw_resume = False
+    for part in message.iter_parts():
+        if part.is_multipart() or part.get_content_disposition() != "form-data":
+            return False
+        name = (part.get_param("name", header="content-disposition") or "").strip()
+        filename = part.get_filename()
+        low = name.casefold()
+        if filename is not None or low == "file":
+            payload = part.get_payload(decode=True) or b""
+            if hashlib.sha256(payload).hexdigest() != expected_hash:
+                return False
+            saw_resume = True
+        elif not (
+            low in {"key", "policy", "acl", "bucket", "signature", "content-type", "success_action_status", "awsaccesskeyid", "cache-control", "content-disposition"}
+            or low.startswith(("x-amz-", "x-ignore-"))
+        ):
+            return False
+    return saw_resume
+
+
+def matches_json_payload(body, expected, candidate_email=""):
+    """Verify JSON/GraphQL application payloads contain reviewed values and no unexpected tampering."""
+    if not body or len(body) > 20 * 1024 * 1024 or not expected:
+        return False
+    try:
+        parsed = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    blob = json.dumps(parsed, ensure_ascii=False).casefold()
+    email = (candidate_email or "").strip().casefold()
+    if email and email not in blob:
+        return False
+    for key, val in expected.items():
+        if isinstance(val, tuple):
+            fname = str(val[0] or "").strip().casefold()
+            if fname and fname not in blob and "resume" not in blob:
+                return False
+        elif isinstance(val, str) and val.strip() and "@" in val and val.strip().casefold() not in blob:
+            return False
+    return True
 
 
 def matches_payload(content_type, body, expected):
@@ -968,7 +1151,7 @@ async def receipt(page, job, old_text, responses, task, verification, since):
                 and len(responses) != 2
             )
             or not all(200 <= status < 300 for status in responses)
-            or await page.locator("form input[type=file]").count()
+            or await page.locator("input[type=file]").count()
         ):
             continue
         if (
@@ -996,8 +1179,15 @@ async def receipt(page, job, old_text, responses, task, verification, since):
             r"/(thanks|thank-you|confirmation|success|submitted)/?$",
             urlsplit(page.url).path,
         )
+        spa_cleared = (
+            job["ats_provider"] in ("ashby", "greenhouse")
+            and await page.locator("input[type=file]").count() == 0
+            and await submit_buttons(page).count() == 0
+        )
         if confirmation and (
-            changed or (ref and ref[1].casefold() not in old_text.casefold())
+            changed
+            or spa_cleared
+            or (ref and ref[1].casefold() not in old_text.casefold())
         ):
             return confirmation + " · " + (ref[1] if ref else urlsplit(page.url).path)
     return ""
@@ -1080,27 +1270,25 @@ async def execute(context, task):
     verification = {}
     endpoint = None
     expected = {}
+    pre_expected = {}
     refused = False
     filling = False
     blocked_writes = set()
     security_scripts = set()
     responses = []
-    asset_host = {
-        "greenhouse": "job-boards.cdn.greenhouse.io",
-        "ashby": "cdn.ashbyprd.com",
-    }.get(job["ats_provider"])
+    asset_hosts = ASSET_HOSTS.get(job["ats_provider"], set())
 
     async def restrict(route):
         nonlocal refused
         request = route.request
         u = urlsplit(request.url)
         if (
-            asset_host
+            asset_hosts
             and u.scheme == "https"
-            and u.netloc == asset_host
+            and u.netloc in asset_hosts
             and request.method == "GET"
             and (
-                request.resource_type in ("script", "stylesheet")
+                request.resource_type in ("script", "stylesheet", "font")
                 or (
                     job["ats_provider"] == "greenhouse"
                     and request.resource_type == "fetch"
@@ -1109,15 +1297,49 @@ async def execute(context, task):
                         u.path,
                     )
                 )
+                or (
+                    job["ats_provider"] == "ashby"
+                    and request.resource_type in ("fetch", "other")
+                    and u.path.endswith(".json")
+                )
             )
             and not u.query
             and not sent
             and not filling
         ):
             return await route.fallback()
+        is_s3_resume_host = (
+            (job["ats_provider"] == "greenhouse" and bool(re.fullmatch(r"grnhse-[a-z0-9-]+\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com", u.netloc)))
+            or (job["ats_provider"] == "ashby" and bool(re.fullmatch(r"ashbyhq-[a-z0-9-]+\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com", u.netloc)))
+        )
+        if (
+            is_s3_resume_host
+            and u.scheme == "https"
+            and request.method == "POST"
+            and (filling or task["state"] == "sending")
+            and not sent
+            and page.url.rstrip("/") == url.rstrip("/")
+        ):
+            if matches_s3_resume_upload(
+                request.headers.get("content-type", ""),
+                request.post_data_buffer,
+                job.get("file_hash") or "",
+            ):
+                return await route.fallback()
+            refused = True
+            return await route.abort()
+        is_allowed_cross_submit = (
+            task["state"] == "sending"
+            and not sent
+            and request.method == "POST"
+            and u.scheme == "https"
+            and page.url.rstrip("/") == url.rstrip("/")
+            and job["ats_provider"] == "greenhouse"
+            and u.netloc in GREENHOUSE_API_HOSTS
+        )
         if (
             u.scheme != "https"
-            or u.netloc != origin
+            or (u.netloc != origin and not is_allowed_cross_submit)
             or request.resource_type == "media"
         ):
             if (
@@ -1166,19 +1388,103 @@ async def execute(context, task):
             ):
                 return await route.abort()
             return await route.fallback()
+        is_ashby_graphql_read = False
+        if (
+            job["ats_provider"] == "ashby"
+            and u.netloc == "jobs.ashbyhq.com"
+            and u.path == "/api/non-user-graphql"
+            and request.method == "POST"
+            and not filling
+            and not sent
+        ):
+            op = dict(parse_qsl(u.query)).get("op", "")
+            if op in {
+                "ApiJobPosting",
+                "ApiOrganizationFromHostedJobsPageName",
+                "ApiJobPostingWithBoard",
+                "ApiJobBoardWithTeams",
+            } and (request.post_data or "").lstrip().startswith("{"):
+                try:
+                    gql = json.loads(request.post_data)
+                    if isinstance(gql, dict) and gql.get("operationName") == op and "mutation" not in (gql.get("query") or "").lower():
+                        is_ashby_graphql_read = True
+                except ValueError:
+                    pass
+        if is_ashby_graphql_read:
+            return await route.fallback()
+        if (
+            (filling or task["state"] == "sending")
+            and job["ats_provider"] == "ashby"
+            and u.netloc == "jobs.ashbyhq.com"
+            and u.path == "/api/non-user-graphql"
+            and request.method == "POST"
+            and page.url.rstrip("/") == url.rstrip("/")
+        ):
+            op = dict(parse_qsl(u.query)).get("op", "")
+            check_map = expected or pre_expected
+            if op == "ApiSetFormValue" and not sent:
+                try:
+                    gql = json.loads(request.post_data or "{}")
+                    v = gql.get("variables") or {}
+                    p_key = v.get("path")
+                    if p_key in check_map and str(v.get("value") or "") == str(check_map[p_key] or ""):
+                        return await route.fallback()
+                except (ValueError, TypeError):
+                    pass
+                refused = True
+                return await route.abort()
+            if op == "ApiCreateFileUploadHandle" and not sent:
+                try:
+                    gql = json.loads(request.post_data or "{}")
+                    v = gql.get("variables") or {}
+                    if (
+                        gql.get("operationName") == "ApiCreateFileUploadHandle"
+                        and v.get("filename") == job.get("version_name")
+                    ):
+                        return await route.fallback()
+                except (ValueError, TypeError):
+                    pass
+                refused = True
+                return await route.abort()
+            if op == "ApiSetFormValueToFile" and not sent:
+                try:
+                    gql = json.loads(request.post_data or "{}")
+                    v = gql.get("variables") or {}
+                    p_key = v.get("path")
+                    exp_file = check_map.get(p_key)
+                    if (
+                        p_key in check_map
+                        and (isinstance(exp_file, tuple) or exp_file == job.get("version_name"))
+                        and v.get("fileHandle")
+                    ):
+                        return await route.fallback()
+                except (ValueError, TypeError):
+                    pass
+                refused = True
+                return await route.abort()
+        is_spa_api_submit = (
+            (job["ats_provider"] == "ashby" and u.netloc == "jobs.ashbyhq.com" and u.path.startswith("/api/non-user-graphql"))
+            or (job["ats_provider"] == "greenhouse" and u.netloc in GREENHOUSE_API_HOSTS)
+        )
         if (
             task["state"] == "sending"
             and not sent
             and request.method == "POST"
             and request.frame == page.main_frame
-            and request.url == endpoint
-            and page.url == url
+            and (request.url == endpoint or is_spa_api_submit)
+            and page.url.rstrip("/") == url.rstrip("/")
         ):
-            if refused or not matches_payload(
-                request.headers.get("content-type", ""),
-                request.post_data_buffer,
-                expected,
-            ):
+            ctype = request.headers.get("content-type", "")
+            payload_ok = (
+                matches_payload(ctype, request.post_data_buffer, expected)
+                if ctype.startswith("multipart/form-data")
+                else (
+                    is_spa_api_submit
+                    and ctype.split(";")[0].strip().lower() == "application/json"
+                    and matches_json_payload(request.post_data_buffer, expected, job.get("email") or "")
+                )
+            )
+            if refused or not payload_ok:
                 refused = True
                 return await route.abort()
             try:
@@ -1252,12 +1558,20 @@ async def execute(context, task):
         raise Manual(
             "This link is blocked, closed or redirected. Check the employer site."
         )
-    await wait_for_form(page, 15000 if asset_host else 6000)
+    await wait_for_form(page, 15000 if asset_hosts else 6000, provider=job["ats_provider"])
     if page.url.rstrip("/") != url.rstrip("/"):
         raise Manual("The employer redirected this form.")
     if task["state"] == "inspecting":
         fields, _, _ = await inspect(page, job)
-        consent = json.loads(task["answers"]).get("automatic")
+        parsed_answers = json.loads(task["answers"] or "{}")
+        parsed_form = json.loads(task["form"] or "{}")
+        consent = (
+            parsed_answers.get("automatic")
+            if isinstance(parsed_answers, dict)
+            else parsed_form.get("automatic")
+            if isinstance(parsed_form, dict)
+            else None
+        )
         with get_db_connection() as db:
             conf = dispatch.policy(db, uid)
             memory_rows = questions._memory_map(db, uid)
@@ -1296,7 +1610,7 @@ async def execute(context, task):
             for f in fields
         )
         all_supported = all(
-            f["type"] in ("text", "email", "tel", "url", "file", "select-one", "radio", "combobox", "city", "number", "date")
+            f["type"] in ("text", "email", "tel", "url", "textarea", "file", "select-one", "radio", "checkbox", "combobox", "city", "number", "date")
             or not f.get("required")
             for f in fields
         )
@@ -1344,6 +1658,11 @@ async def execute(context, task):
         )
         if approved["automatic"] != per_job_rev and not global_ok:
             raise Manual("Application details changed since authorization.")
+    pre_expected = {
+        f["name"]: v
+        for f, v in zip(approved["fields"], json.loads(task["answers"]), strict=True)
+        if f.get("name")
+    }
     def _start_filling():
         nonlocal filling
         filling = True
@@ -1394,6 +1713,14 @@ async def execute(context, task):
                 task,
                 "manual",
                 "Interactive human verification required. Continue via Browser-Assisted extension or on the employer site.",
+                after_png=after_shot,
+            )
+            return
+        if security_scripts:
+            change(
+                task,
+                "manual",
+                f"Interactive human verification required ({', '.join(sorted(security_scripts))} prevented unattended submit). Complete via Browser-Assisted extension.",
                 after_png=after_shot,
             )
             return

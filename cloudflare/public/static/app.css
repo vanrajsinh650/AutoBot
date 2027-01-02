@@ -351,6 +351,10 @@ a { color: var(--cyan-text); }
 .view { display: none; }
 .view.active { display: block; animation: view-in 0.18s ease-out; }
 
+/* The mission header fills a laptop viewport. Keep its actions in view during entry. */
+#view-mission.active { animation-name: mission-in; }
+@keyframes mission-in { from { opacity: 0; } to { opacity: 1; } }
+
 @keyframes view-in {
   from { opacity: 0; transform: translateY(3px); }
   to { opacity: 1; transform: none; }

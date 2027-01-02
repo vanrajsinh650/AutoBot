@@ -171,7 +171,11 @@ async def update_preferences_handler(request: web.Request) -> web.Response:
         if not 0 <= float(prefs["min_fit_threshold"]) <= 100:
             raise ValueError("Fit must be between 0 and 100")
         save_job_preferences(user_id, prefs)
-        if any(previous.get(k) != v for k, v in data.items() if k not in ("min_fit_threshold", "screening_answers")):
+        prev_yoe = (previous.get("screening_answers") or {}).get("years_of_experience")
+        new_yoe = (prefs.get("screening_answers") or {}).get("years_of_experience")
+        if prev_yoe != new_yoe or any(
+            previous.get(k) != v for k, v in data.items() if k not in ("min_fit_threshold", "screening_answers")
+        ):
             with get_db_connection() as conn:
                 enqueue(conn, user_id)
         return web.json_response({"success": True, "message": "Job preferences saved."})

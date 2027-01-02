@@ -84,7 +84,7 @@ def scope_matches(conf: dict[str, Any], job: dict[str, Any]) -> tuple[bool, str]
     title = str(job.get("title") or "").casefold()
     if raw_scope.get("entry_only"):
         if re.search(
-            r"\b(?:senior|sr\.?|staff|principal|princ|lead|manager|director|architect|vp|head of|founding|iii|iv|ii|l3|nurse|recruiter|counsel|physician|doctor|medicine|sales|accountant|designer|estimator|finance|regulatory|marketing|hr|people|legal|bioinformatics|aerospace|quantum|cad|mechanical|civil|electrical|sap|workday|edi|pharma|creative|social media|public relation|customer|growth|mba|evangelist)\b",
+            r"\b(?:senior|sr\.?|staff|principal|princ|lead|manager|director|architect|vp|head of|founding|iii|iv|ii|l3|nurse|recruiter|recruitment|talent acquisition|counsel|physician|doctor|medicine|sales|accountant|designer|estimator|finance|regulatory|marketing|hr|people|legal|bioinformatics|aerospace|quantum|cad|mechanical|civil|electrical|sap|workday|edi|pharma|creative|social media|public relation|customer|growth|mba|evangelist)\b",
             title,
         ):
             return False, "Senior/non-target role excluded by entry-level Automatic scope."
@@ -440,3 +440,34 @@ def confirm(db, task, proof):
         "update dispatch_attempts set confirmed_at=unixepoch(),proof_hash=? where attempt=? and confirmed_at is null",
         (digest(proof), task["attempt"]),
     )
+
+
+def reconcile_journals(db, user_id: int | None = None) -> dict[str, int]:
+    """
+    Reconcile historical attempt-ID discrepancies between application_queue,
+    dispatch_attempts, and applications without altering uncertain locks or receipts.
+    """
+    where_uid = "AND q.user_id = ?" if user_id is not None else ""
+    params = (user_id,) if user_id is not None else ()
+    rows = db.execute(
+        f"""
+        SELECT q.id AS queue_id, q.user_id, q.job_key, q.attempt AS queue_attempt,
+               d.attempt AS journal_attempt, d.confirmed_at, d.sent_at
+        FROM application_queue q
+        JOIN dispatch_attempts d ON d.user_id = q.user_id AND d.job_key = q.job_key
+        WHERE q.state = 'submitted'
+          AND coalesce(q.receipt, '') != ''
+          AND d.confirmed_at IS NOT NULL
+          AND coalesce(q.attempt, '') != d.attempt
+          {where_uid}
+        """,
+        params,
+    ).fetchall()
+    fixed_attempts = 0
+    for r in rows:
+        db.execute(
+            "UPDATE application_queue SET attempt = ? WHERE id = ? AND user_id = ? AND state = 'submitted'",
+            (r["journal_attempt"], r["queue_id"], r["user_id"]),
+        )
+        fixed_attempts += 1
+    return {"reconciled_queue_attempts": fixed_attempts}

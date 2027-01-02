@@ -164,7 +164,41 @@
               <div class="metric"><span class="metric-label">Confirmed today</span><span class="metric-value mono is-emerald" id="eng-confirmed">0 / 150</span><span class="metric-note">real employer receipts</span></div>
               <div class="metric"><span class="metric-label">In progress</span><span class="metric-value mono" id="eng-in-progress">0</span><span class="metric-note">queued, filling, or verifying</span></div>
               <div class="metric"><span class="metric-label">Needs answers</span><span class="metric-value mono is-violet" id="eng-needs-answers">0</span><span class="metric-note">unresolved questions</span></div>
+              <div class="metric"><span class="metric-label">Matching jobs</span><span class="metric-value mono" id="eng-matching-jobs">—</span><span class="metric-note">above fit threshold</span></div>
+              <div class="metric"><span class="metric-label">Blocked / skipped</span><span class="metric-value mono is-rose" id="eng-blocked-skipped">0</span><span class="metric-note">verification, closed, or skipped</span></div>
               <div class="metric"><span class="metric-label">Eligible remaining</span><span class="metric-value mono" id="eng-remaining-eligible">—</span><span class="metric-note">open verified forms</span></div>
+            </div>
+            <div class="engine-quick-controls" aria-label="Engine threshold and limit controls">
+              <div class="engine-ctrl-group">
+                <span class="field-label">Min match threshold</span>
+                <div class="pill-row" id="eng-threshold-presets">
+                  <button class="chip" type="button" data-val="50">50%</button>
+                  <button class="chip" type="button" data-val="55">55%</button>
+                  <button class="chip" type="button" data-val="60">60%</button>
+                  <button class="chip" type="button" data-val="65">65%</button>
+                  <button class="chip" type="button" data-val="70">70%</button>
+                  <button class="chip" type="button" data-val="75">75%</button>
+                  <button class="chip" type="button" data-val="80">80%</button>
+                  <button class="chip" type="button" data-val="85">85%</button>
+                  <button class="chip" type="button" data-val="90">90%</button>
+                </div>
+                <div class="inline-ctrl">
+                  <input class="input input-sm" type="number" id="eng-threshold-input" min="0" max="100" step="1" aria-label="Custom matching percentage" style="width:80px">
+                  <button class="btn btn-ghost btn-xs" type="button" id="btn-eng-apply-threshold">Set %</button>
+                </div>
+              </div>
+              <div class="engine-ctrl-group">
+                <label class="field-label" for="eng-daily-limit">Daily limit (0–150)</label>
+                <div class="inline-ctrl">
+                  <input class="input input-sm" type="number" id="eng-daily-limit" min="0" max="150" value="150" style="width:84px">
+                  <button class="btn btn-ghost btn-xs" type="button" id="btn-eng-apply-limit">Save limit</button>
+                </div>
+              </div>
+              <div class="engine-ctrl-actions">
+                <button class="btn btn-ghost btn-xs" type="button" id="btn-eng-edit-prefs">Edit preferences</button>
+                <button class="btn btn-ghost btn-xs" type="button" id="btn-eng-view-history">Application history</button>
+                <button class="btn btn-ghost btn-xs" type="button" id="btn-eng-saved-answers">Saved answers</button>
+              </div>
             </div>
             <div class="status-breakdown-strip" id="engine-status-breakdown" role="status" aria-atomic="true" aria-label="Application outcome breakdown">
               <span class="status-pill is-confirmed">Confirmed: <strong id="brk-confirmed">0</strong></span>
@@ -961,7 +995,21 @@
               </div>
               <div class="field"><label class="field-label" for="pref-min-salary">Minimum salary</label><input class="input" type="number" id="pref-min-salary" min="0" placeholder="0"></div>
               <div class="field field-full"><label class="field-label" for="pref-eligible-countries">Eligible countries <span class="field-hint">comma separated</span></label><input class="input" type="text" id="pref-eligible-countries" placeholder="India, Remote…"></div>
-              <div class="field"><label class="field-label" for="pref-min-fit">Minimum fit threshold <span class="field-hint">%</span></label><input class="input" type="number" id="pref-min-fit" min="0" max="100" value="60"></div>
+              <div class="field field-full">
+                <label class="field-label" for="pref-min-fit">Minimum fit threshold <span class="field-hint">% (presets or custom)</span></label>
+                <div class="pill-row" id="pref-threshold-presets">
+                  <button class="chip" type="button" data-val="50">50%</button>
+                  <button class="chip" type="button" data-val="55">55%</button>
+                  <button class="chip" type="button" data-val="60">60%</button>
+                  <button class="chip" type="button" data-val="65">65%</button>
+                  <button class="chip" type="button" data-val="70">70%</button>
+                  <button class="chip" type="button" data-val="75">75%</button>
+                  <button class="chip" type="button" data-val="80">80%</button>
+                  <button class="chip" type="button" data-val="85">85%</button>
+                  <button class="chip" type="button" data-val="90">90%</button>
+                </div>
+                <input class="input" type="number" id="pref-min-fit" min="0" max="100" value="60" style="max-width:140px;margin-top:8px">
+              </div>
             </div>
           </div>
         </section>

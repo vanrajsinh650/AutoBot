@@ -118,15 +118,22 @@ def _layer1_profile_match(
     if direct:
         return direct, "Verified candidate profile"
 
+    prev_emp = (profile.get("previous_employers") or [""])[0] if isinstance(profile.get("previous_employers"), list) else ""
+    recent_title = (profile.get("job_titles") or [""])[0] if isinstance(profile.get("job_titles"), list) else ""
     extra_map = {
+        "name": profile.get("full_name", ""),
         "preferred first name": profile.get("first_name", ""),
         "what's your preferred first name": profile.get("first_name", ""),
         "what is your preferred first name": profile.get("first_name", ""),
         "middle name": profile.get("middle_name", ""),
         "personal website": profile.get("personal_website") or profile.get("portfolio_url", ""),
         "website": profile.get("personal_website") or profile.get("portfolio_url", ""),
-        "current company": profile.get("current_employer", ""),
-        "current employer": profile.get("current_employer", ""),
+        "current company": profile.get("current_employer") or prev_emp,
+        "current employer": profile.get("current_employer") or prev_emp,
+        "most recent employer": profile.get("current_employer") or prev_emp,
+        "current job title": profile.get("headline") or recent_title,
+        "most recent job title": profile.get("headline") or recent_title,
+        "current title": profile.get("headline") or recent_title,
         "years of full-time professional experience": profile.get("explicit_years_experience", ""),
         "years of professional experience": profile.get("explicit_years_experience", ""),
     }

@@ -5,7 +5,7 @@ import re
 _CONTACT_FIELDS = {
     "first name": "first_name", "given name": "first_name",
     "last name": "last_name", "surname": "last_name", "family name": "last_name",
-    "full name": "full_name", "legal full name": "full_name",
+    "full name": "full_name", "legal full name": "full_name", "name": "full_name",
     "email": "email", "email address": "email", "e-mail address": "email",
     "phone": "phone", "phone number": "phone", "mobile number": "phone",
     "linkedin": "linkedin", "linkedin profile": "linkedin", "linkedin url": "linkedin",

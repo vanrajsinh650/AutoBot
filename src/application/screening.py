@@ -41,11 +41,15 @@ ALIASES = {
     "expected salary": "expected_salary",
     "expected annual salary": "expected_salary",
     "expected ctc": "expected_salary",
+    "salary expectation": "expected_salary",
+    "what is your salary expectation": "expected_salary",
     "what is your expected ctc": "expected_salary",
     "whats your ctc expectation": "expected_salary",
     "please disclose your annual salary expectations": "expected_salary",
     "notice period": "notice_period",
     "what is your notice period": "notice_period",
+    "what is your notice period earliest joining date": "notice_period",
+    "what is your current notice period and earliest joining date in days": "notice_period",
     "what is your official notice period": "notice_period",
     "if selected for the role by when can you start": "notice_period",
     "this role requires you to have high agency ownership are you someone who thrives under high agency ownership": "high_ownership",
@@ -154,7 +158,7 @@ def screening_key(label, location=""):
                 return f"{city}_hybrid"
             if (
                 re.search(rf"\bwork(?:ing)? (?:from (?:our|the) |on ?site in ){office}\b", question)
-                or re.search(rf"\bwork(?:ing)? from (?:our|the) {office} office\b", question)
+                or re.search(rf"\bwork(?:ing)? (?:full[- ]?time )?(?:in[- ]?office )?from (?:our|the) {office} office\b", question)
                 or re.search(rf"\bwork from office\b.*\b{office}\b", question)
             ) and (
                 re.search(r"\b(?:comfortable|willing|fine|okay|ok|open)\b", question)

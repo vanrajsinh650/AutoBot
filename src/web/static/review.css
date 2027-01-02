@@ -66,3 +66,7 @@
 .status-pill.is-confirmed, .status-pill.is-auto, .status-pill.is-assisted {border-color:rgba(16,185,129,.45); background:rgba(16,185,129,.10)}
 .status-pill.is-verify, .status-pill.is-missing, .status-pill.is-uncertain {border-color:rgba(217,119,6,.45); background:rgba(217,119,6,.10)}
 .status-pill.is-blocked, .status-pill.is-unsupported {border-color:rgba(225,29,72,.45); background:rgba(225,29,72,.10)}
+.engine-quick-controls {display:flex; flex-wrap:wrap; gap:16px; align-items:flex-end; justify-content:space-between; margin-top:14px; padding-top:14px; border-top:1px solid var(--border)}
+.engine-ctrl-group {display:grid; gap:6px}
+.inline-ctrl {display:flex; align-items:center; gap:8px}
+.engine-ctrl-actions {display:flex; flex-wrap:wrap; gap:8px; align-items:center}

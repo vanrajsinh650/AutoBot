@@ -304,6 +304,12 @@ def translate_sqlite_sql(sql: str) -> tuple[str, bool]:
 
     out = re.sub(r"\bunixepoch\s*\(\s*\)", "EXTRACT(EPOCH FROM NOW())::BIGINT", out, flags=re.IGNORECASE)
     out = re.sub(
+        r"\bunixepoch\s*\(\s*([^)]+?)\s*\)",
+        r"EXTRACT(EPOCH FROM autobot_try_ts(CAST(\1 AS TEXT)))::BIGINT",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
         r"\bjulianday\s*\(\s*'now'\s*\)",
         "(EXTRACT(EPOCH FROM NOW()) / 86400.0 + 2440587.5)",
         out,
